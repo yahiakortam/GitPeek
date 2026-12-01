@@ -15,7 +15,6 @@ export interface ToolContext {
   signal: AbortSignal;
   maxResultChars: number;
   coverage: Set<string>;
-  trees: Map<string, Promise<Tree>>;
 }
 
 export interface ToolOutput {
@@ -280,14 +279,7 @@ function output(ctx: ToolContext, summary: string, sources: Source[], body: stri
 }
 
 async function tree(ctx: ToolContext): Promise<Tree> {
-  const key = `${ctx.ref.owner}/${ctx.ref.repo}@${ctx.commitSha}`;
-  let pending = ctx.trees.get(key);
-  if (!pending) {
-    pending = ctx.github.getTree(ctx.ref, ctx.commitSha, ctx.signal);
-    ctx.trees.set(key, pending);
-    pending.catch(() => ctx.trees.delete(key));
-  }
-  const result = await pending;
+  const result = await ctx.github.getTree(ctx.ref, ctx.commitSha, ctx.signal);
   if (result.truncated) {
     ctx.coverage.add("GitHub truncated the repository file tree, so file listings and path searches may be incomplete");
   }

@@ -1,5 +1,5 @@
 import type { Config } from "../config.ts";
-import { GitHubError, type GitHubClient, type Tree } from "../github/client.ts";
+import { GitHubError, type GitHubClient } from "../github/client.ts";
 import { type ChatMessage, type ChatResult, type ModelGateway, ModelError, type ToolCall } from "../llm/litellm.ts";
 import type { Report, Source, Store, Turn, TurnStatus, Usage } from "../store.ts";
 import type { Telemetry, TraceMessage, TurnTrace } from "../telemetry/tracing.ts";
@@ -23,7 +23,6 @@ export interface AgentDeps {
   github: GitHubClient;
   gateway: ModelGateway;
   telemetry: Telemetry;
-  trees: Map<string, Promise<Tree>>;
   emit: (turnId: string, kind: string, summary: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -100,7 +99,6 @@ export async function runTurn(deps: AgentDeps, turn: Turn, options: RunOptions):
       signal,
       maxResultChars: config.GITPEEK_MAX_TOOL_RESULT_CHARS,
       coverage,
-      trees: deps.trees,
     };
     const tools = toolSchemas({ githubToken: github.authenticated });
     const messages: ChatMessage[] = [

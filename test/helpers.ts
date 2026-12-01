@@ -1,5 +1,4 @@
 import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace";
-import type { Tree } from "../server/github/client.ts";
 import { GitHubClient } from "../server/github/client.ts";
 import type { ChatRequest, ChatResult, ModelGateway, ToolCall } from "../server/llm/litellm.ts";
 import { type Config, testConfig } from "../server/config.ts";
@@ -16,11 +15,20 @@ export interface FakeRepo {
   apiOverrides?: (url: URL) => Response | undefined;
 }
 
-export function fakeGitHubFetch(repos: Record<string, FakeRepo>): typeof fetch & { calls: string[] } {
+export function fakeGitHubFetch(latencyMs: number, repos: Record<string, FakeRepo>): typeof fetch & { calls: string[] } {
   const calls: string[] = [];
   const impl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     calls.push(url.href);
+    if (latencyMs > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, latencyMs);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    }
     if (init?.signal?.aborted) throw new DOMException("aborted", "AbortError");
     const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
       new Response(JSON.stringify(body), {
@@ -148,6 +156,7 @@ export function harness(options: {
   storePath?: string;
   secrets?: string[];
   githubToken?: string;
+  githubLatencyMs?: number;
 }): Harness {
   const config = testConfig({
     GITHUB_API_URL: "https://api.example",
@@ -156,7 +165,7 @@ export function harness(options: {
     GITPEEK_TELEMETRY: "on",
     ...options.config,
   });
-  const fetchImpl = fakeGitHubFetch(options.repos ?? { "acme/widget": { files: { "README.md": "# Widget\nHello\n", "src/auth.ts": "export function login() {\n  return true;\n}\n" } } });
+  const fetchImpl = fakeGitHubFetch(options.githubLatencyMs ?? 0, options.repos ?? { "acme/widget": { files: { "README.md": "# Widget\nHello\n", "src/auth.ts": "export function login() {\n  return true;\n}\n" } } });
   const github = new GitHubClient({ apiUrl: config.GITHUB_API_URL, rawUrl: config.GITHUB_RAW_URL, timeoutMs: 2000, fetch: fetchImpl, token: options.githubToken });
   const exporter = new InMemorySpanExporter();
   const telemetry = new Telemetry({
@@ -169,8 +178,7 @@ export function harness(options: {
   });
   const store = new Store(options.storePath ?? ":memory:");
   const gateway = new ScriptedGateway(options.script);
-  const trees = new Map<string, Promise<Tree>>();
-  const runs = new RunManager({ config, store, github, gateway, telemetry, trees });
+  const runs = new RunManager({ config, store, github, gateway, telemetry });
   return { config, store, runs, gateway, github, telemetry, exporter, fetch: fetchImpl, spans: () => exporter.getFinishedSpans() };
 }
 

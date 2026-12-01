@@ -52,6 +52,36 @@ describe("GitHub access", () => {
     await expect(github.getRepo({ owner: "a", repo: "b" }, signal)).rejects.toMatchObject({ kind });
   });
 
+  it("lets a second caller finish a shared cached request after the first caller cancels", async () => {
+    const calls: string[] = [];
+    const github = new GitHubClient({
+      apiUrl: "https://api.example",
+      rawUrl: "https://raw.example",
+      timeoutMs: 1000,
+      fetch: ((url: string, init: RequestInit) => {
+        calls.push(url);
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(new Response(JSON.stringify({ full_name: "a/b", default_branch: "main" }))), 30);
+          init.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      }) as unknown as typeof fetch,
+    });
+    const first = new AbortController();
+    const second = new AbortController();
+    const cancelled = github.getRepo({ owner: "a", repo: "b" }, first.signal);
+    const kept = github.getRepo({ owner: "a", repo: "b" }, second.signal);
+    first.abort();
+
+    await expect(cancelled).rejects.toMatchObject({ kind: "cancelled" });
+    await expect(kept).resolves.toMatchObject({ fullName: "a/b", defaultBranch: "main" });
+    expect(calls).toHaveLength(1);
+    await expect(github.getRepo({ owner: "a", repo: "b" }, new AbortController().signal)).resolves.toMatchObject({ fullName: "a/b" });
+    expect(calls).toHaveLength(1);
+  });
+
   it("refuses private repositories", async () => {
     const github = client(() => new Response(JSON.stringify({ private: true, full_name: "a/b", default_branch: "main" })));
     await expect(github.getRepo({ owner: "a", repo: "b" }, signal)).rejects.toBeInstanceOf(GitHubError);

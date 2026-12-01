@@ -112,6 +112,32 @@ describe("investigation agent", () => {
     expect(root?.attributes["gitpeek.status"]).toBe("cancelled");
   });
 
+  it("cancelling one investigation does not fail another that shares an in-flight GitHub request", async () => {
+    const h = harness({
+      githubLatencyMs: 60,
+      script: (_request, index) =>
+        index === 0
+          ? reply([toolCall("read_file", { path: "src/auth.ts" })])
+          : reply([report({ answer: "Login is in [S1].", verified_facts: [{ text: "login exists", sources: ["S1"] }] })]),
+    });
+    const first = h.store.createInvestigation({ owner: "acme", repo: "widget", title: "a" });
+    const second = h.store.createInvestigation({ owner: "acme", repo: "widget", title: "b" });
+    const cancelled = h.store.createTurn(first.id, "Where is auth?");
+    const survivor = h.store.createTurn(second.id, "Where is auth?");
+    h.runs.start(cancelled, "m");
+    h.runs.start(survivor, "m");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.fetch.calls.filter((url) => url === "https://api.example/repos/acme/widget")).toHaveLength(1);
+    h.runs.cancel(cancelled.id);
+    await Promise.all([h.runs.wait(cancelled.id), h.runs.wait(survivor.id)]);
+
+    expect(h.store.getTurn(cancelled.id)?.status).toBe("cancelled");
+    const done = h.store.getTurn(survivor.id)!;
+    expect(done.status).toBe("completed");
+    expect(done.error).toBeNull();
+    expect(h.store.listSources(second.id).map((source) => source.path)).toEqual(["src/auth.ts"]);
+  });
+
   it("forces a final report when the model call limit is reached", async () => {
     const h = harness({
       config: { GITPEEK_MAX_MODEL_CALLS: 3 },

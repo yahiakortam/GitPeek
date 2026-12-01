@@ -271,25 +271,23 @@ export class GitHubClient {
   ): Promise<unknown> {
     const url = `${this.options.apiUrl.replace(/\/+$/, "")}${path}`;
     const cacheable = options.cache !== false && (options.method ?? "GET") === "GET";
-    if (cacheable) {
-      const cached = this.cache.get(url);
-      if (cached) return cached;
-    }
-    const pending = this.fetchJson(url, signal, options);
-    if (cacheable) {
-      this.cache.set(url, pending);
-      pending.catch(() => this.cache.delete(url));
+    if (!cacheable) return this.fetchJson(url, signal, options);
+    let shared = this.cache.get(url);
+    if (!shared) {
+      shared = this.fetchJson(url, null, options);
+      this.cache.set(url, shared);
+      shared.catch(() => this.cache.delete(url));
       if (this.cache.size > MAX_CACHE_ENTRIES) {
         const oldest = this.cache.keys().next().value;
         if (oldest !== undefined) this.cache.delete(oldest);
       }
     }
-    return pending;
+    return untilCancelled(shared, signal);
   }
 
   private async fetchJson(
     url: string,
-    signal: AbortSignal,
+    signal: AbortSignal | null,
     options: { accept?: string; method?: string; body?: string },
   ): Promise<unknown> {
     const headers: Record<string, string> = {
@@ -307,11 +305,11 @@ export class GitHubClient {
 
   private async send(
     url: string,
-    signal: AbortSignal,
+    signal: AbortSignal | null,
     init: { headers?: Record<string, string>; method?: string; body?: string },
     withAuth: boolean,
   ): Promise<Response> {
-    if (signal.aborted) {
+    if (signal?.aborted) {
       throw new GitHubError("cancelled", "The investigation was cancelled");
     }
     const timeout = AbortSignal.timeout(this.options.timeoutMs);
@@ -323,11 +321,11 @@ export class GitHubClient {
         method: init.method ?? "GET",
         headers,
         body: init.body,
-        signal: AbortSignal.any([signal, timeout]),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         redirect: "follow",
       });
     } catch (error) {
-      if (signal.aborted) throw new GitHubError("cancelled", "The investigation was cancelled");
+      if (signal?.aborted) throw new GitHubError("cancelled", "The investigation was cancelled");
       if (timeout.aborted) {
         throw new GitHubError("timeout", `GitHub did not respond within ${this.options.timeoutMs} ms`);
       }
@@ -384,6 +382,15 @@ export class GitHubClient {
       status,
     });
   }
+}
+
+function untilCancelled<T>(shared: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new GitHubError("cancelled", "The investigation was cancelled"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new GitHubError("cancelled", "The investigation was cancelled"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 function enc(value: string): string {

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
-import { GitHubClient, type Tree } from "./github/client.ts";
+import { GitHubClient } from "./github/client.ts";
 import { LiteLLMGateway } from "./llm/litellm.ts";
 import { RunManager } from "./runs.ts";
 import { Store } from "./store.ts";
@@ -32,8 +32,7 @@ const telemetry = new Telemetry({
   serviceVersion: version,
   redactor,
 });
-const trees = new Map<string, Promise<Tree>>();
-const runs = new RunManager({ config, store, github, gateway, telemetry, trees });
+const runs = new RunManager({ config, store, github, gateway, telemetry });
 const app = createApp({ config, store, runs, github, gateway, telemetry, staticDir: join(root, "dist") });
 
 const server = app.listen(config.PORT, config.HOST, () => {
