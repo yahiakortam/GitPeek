@@ -7,3 +7,4 @@ data/
 *.log
 .DS_Store
 docs/screenshots/*.tmp.png
+Claude outputs/

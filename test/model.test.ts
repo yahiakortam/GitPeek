@@ -74,6 +74,11 @@ describe("model identity", () => {
 });
 
 describe("grouped citations", () => {
+  it("closes a code fence that the model followed with a citation on the same line (seen in a real run)", () => {
+    const answer = "```rust\nlet x = 1;\n``` [S14]\n\nIts handler [S18].";
+    expect(splitCitationGroups(answer)).toBe("```rust\nlet x = 1;\n```\n\n[S14]\n\nIts handler [S18].");
+  });
+
   it("splits [S1, S3] into individual citations", () => {
     expect(splitCitationGroups("see [S1, S3] and [S2;S4] but not [S5]")).toBe("see [S1][S3] and [S2][S4] but not [S5]");
   });

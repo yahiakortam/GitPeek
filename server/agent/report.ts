@@ -4,14 +4,19 @@ import type { ReportInput } from "./tools.ts";
 const CITATION = /\[(S\d+)\]/g;
 const CITATION_GROUP = /\[\s*(S\d+(?:\s*[,;]\s*S\d+)+)\s*\]/g;
 
-/** Rewrites grouped citations such as [S1, S3] into [S1][S3] so every ID is checked and linked. */
+/**
+ * Rewrites grouped citations such as [S1, S3] into [S1][S3] so every ID is checked and linked, and moves
+ * citations that trail a closing code fence (```` ``` [S1] ````) onto their own line so the fence closes.
+ */
 export function splitCitationGroups(text: string): string {
-  return text.replace(CITATION_GROUP, (_match, group: string) =>
-    group
-      .split(/[,;]/)
-      .map((ref) => `[${ref.trim()}]`)
-      .join(""),
-  );
+  return text
+    .replace(CITATION_GROUP, (_match, group: string) =>
+      group
+        .split(/[,;]/)
+        .map((ref) => `[${ref.trim()}]`)
+        .join(""),
+    )
+    .replace(/^([ \t]*`{3,})[ \t]+((?:\[S\d+\][ \t]*)+)$/gm, "$1\n\n$2");
 }
 const MIN_QUOTE_FRAGMENT = 6;
 
