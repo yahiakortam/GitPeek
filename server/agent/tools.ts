@@ -26,6 +26,8 @@ export interface ToolOutput {
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_READ_LINES = 300;
 const MAX_LINE_CHARS = 400;
+const MAX_GREP_FILES = 60;
+const SOURCE_EXTENSIONS = /\.(rs|ts|tsx|js|jsx|mjs|py|go|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|ex|exs|sql|proto|toml|ya?ml|json|md)$/i;
 
 const safePath = z
   .string()
@@ -93,11 +95,12 @@ const descriptions: Record<ToolName, string> = {
   repo_overview:
     "Repository metadata, the top-level layout, and the start of the README at the pinned commit. Call this first for broad questions.",
   list_directory: "List the files and folders directly inside a directory at the pinned commit. Use an empty path for the root.",
-  find_files: "Find file paths containing the pattern (case-insensitive substring, or a glob such as **/*auth*.ts) at the pinned commit.",
+  find_files:
+    "Find file paths at the pinned commit. A plain word matches anywhere in the path. A glob without a slash (*.rs, *otlp*) matches any folder or file name; a glob with a slash (src/**/auth*.ts) matches the path.",
   read_file:
     "Read a text file at the pinned commit with line numbers. Reads at most 300 lines per call; pass start_line/end_line to read other parts of large files.",
   grep_files:
-    "Search for literal text (case-insensitive) inside up to 40 files under path_prefix at the pinned commit. Works without a GitHub token. Narrow with path_prefix and extensions.",
+    "Search for literal text (case-insensitive) inside up to 60 files under path_prefix at the pinned commit, preferring files whose paths mention the search words. Works without a GitHub token. Narrow with path_prefix and extensions for large folders.",
   search_code:
     "GitHub code search in this repository. Needs a server GitHub token. It searches GitHub's index of the default branch, which can differ from the pinned commit, so confirm hits with read_file before citing them.",
   search_issues: "Search this repository's issues and pull requests. Returns titles, states, and numbers.",
@@ -369,16 +372,30 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${source}$`, "i");
 }
 
+export function pathMatcher(pattern: string): (path: string) => boolean {
+  const trimmed = pattern.trim().replace(/^\.?\/+/, "");
+  if (!/[*?]/.test(trimmed)) {
+    const needle = trimmed.toLowerCase();
+    return (path) => path.toLowerCase().includes(needle);
+  }
+  if (!trimmed.includes("/")) {
+    const segment = globToRegExp(trimmed);
+    return (path) => path.split("/").some((part) => segment.test(part));
+  }
+  const full = globToRegExp(trimmed);
+  const anywhere = trimmed.startsWith("**/") ? full : globToRegExp(`**/${trimmed}`);
+  return (path) => full.test(path) || anywhere.test(path);
+}
+
 async function findFiles(ctx: ToolContext, pattern: string): Promise<ToolOutput> {
   const files = await tree(ctx);
-  const matcher = /[*?]/.test(pattern) ? globToRegExp(pattern) : null;
-  const needle = pattern.toLowerCase();
-  const matches = files.entries.filter((entry) =>
-    entry.type === "blob" && (matcher ? matcher.test(entry.path) : entry.path.toLowerCase().includes(needle)),
-  );
-  const lines = matches.slice(0, 100).map((entry) => `${entry.path}${entry.size !== undefined ? ` (${entry.size} bytes)` : ""}`);
-  if (matches.length > 100) lines.push(`… ${matches.length - 100} more matches not shown; use a narrower pattern`);
-  return output(ctx, `Found ${matches.length} paths matching “${pattern}”`, [], lines.join("\n") || "No matching file paths.");
+  const matches = pathMatcher(pattern);
+  const found = files.entries.filter((entry) => entry.type === "blob" && matches(entry.path));
+  const lines = found.slice(0, 100).map((entry) => `${entry.path}${entry.size !== undefined ? ` (${entry.size} bytes)` : ""}`);
+  if (found.length > 100) lines.push(`… ${found.length - 100} more matches not shown; use a narrower pattern`);
+  const empty =
+    "No matching file paths. A pattern without a slash is matched against each folder and file name (for example *.rs or *otlp*); a plain word matches anywhere in the path.";
+  return output(ctx, `Found ${found.length} paths matching “${pattern}”`, [], lines.join("\n") || empty);
 }
 
 async function readFile(ctx: ToolContext, path: string, startLine?: number, endLine?: number): Promise<ToolOutput> {
@@ -428,19 +445,22 @@ async function grepFiles(ctx: ToolContext, text: string, prefix: string, extensi
     .filter((entry) => (entry.size ?? 0) <= 300_000)
     .filter((entry) => !/(^|\/)(node_modules|vendor|dist|build|\.git)\//.test(entry.path))
     .filter((entry) => !/\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|woff2?|ttf|lock|min\.js|svg|mp4|webm)$/i.test(entry.path));
-  const scanned = candidates.slice(0, 40);
+  const scanned = rankGrepCandidates(candidates, text).slice(0, MAX_GREP_FILES);
   if (candidates.length > scanned.length) {
     ctx.coverage.add(`grep_files for “${text}” scanned ${scanned.length} of ${candidates.length} candidate files under ${prefix || "/"}`);
   }
   const needle = text.toLowerCase();
   const results: string[] = [];
+  if (candidates.length > scanned.length) {
+    results.push(
+      `Scanned ${scanned.length} of ${candidates.length} files under ${prefix || "/"}, choosing paths that mention the search words first, then source files. Narrow path_prefix or extensions to cover the rest.`,
+    );
+  }
   const sources: Source[] = [];
-  const contents = await Promise.all(
-    scanned.map((entry) =>
-      ctx.github.getRawFile(ctx.ref, ctx.commitSha, entry.path, 300_000, ctx.signal).then(
-        (file) => ({ entry, file }),
-        (error: unknown) => ({ entry, error }),
-      ),
+  const contents = await mapLimit(scanned, 8, (entry) =>
+    ctx.github.getRawFile(ctx.ref, ctx.commitSha, entry.path, 300_000, ctx.signal).then(
+      (file) => ({ entry, file }),
+      (error: unknown) => ({ entry, error }),
     ),
   );
   for (const item of contents) {
@@ -612,6 +632,37 @@ async function recallSource(ctx: ToolContext, ref: string): Promise<ToolOutput> 
     summary: `Recalled ${ref} (${source.title})`,
     sources: [source],
   };
+}
+
+export function rankGrepCandidates<T extends { path: string; size?: number }>(candidates: T[], text: string): T[] {
+  const words = text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 2);
+  const score = (entry: T) => {
+    const path = entry.path.toLowerCase();
+    const named = words.filter((word) => path.includes(word)).length;
+    const test = /(^|\/)(tests?|__tests__|fixtures?|testdata)(\/|$)|\.(test|spec)\./.test(path) ? 1 : 0;
+    return [-named, SOURCE_EXTENSIONS.test(path) ? 0 : 1, test, entry.size ?? 0] as const;
+  };
+  return candidates
+    .map((entry) => ({ entry, key: score(entry) }))
+    .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.key[3] - b.key[3])
+    .map(({ entry }) => entry);
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await run(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 function numbered(lines: string[], start: number): string {
