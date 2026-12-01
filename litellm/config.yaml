@@ -1,0 +1,15 @@
+# LiteLLM gateway used only by GitPeek. Values starting with os.environ/ are read
+# from the container environment, which docker compose fills from GitPeek's .env
+model_list:
+  - model_name: gitpeek-default
+    litellm_params:
+      model: os.environ/GITPEEK_UPSTREAM_MODEL
+      api_key: os.environ/GITPEEK_UPSTREAM_API_KEY
+
+litellm_settings:
+  drop_params: true
+  num_retries: 1
+  request_timeout: 90
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

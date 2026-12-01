@@ -1,0 +1,65 @@
+name: gitpeek
+
+services:
+  litellm:
+    image: ${LITELLM_IMAGE:-docker.litellm.ai/berriai/litellm:main-stable}
+    pull_policy: missing
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Run ./scripts/setup.sh first to create .env}
+      GITPEEK_UPSTREAM_MODEL: ${GITPEEK_UPSTREAM_MODEL:-}
+      GITPEEK_UPSTREAM_API_KEY: ${GITPEEK_UPSTREAM_API_KEY:-}
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:${LITELLM_PORT:-4100}:4000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+      - /app/.cache:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  gitpeek:
+    build: .
+    environment:
+      HOST: 0.0.0.0
+      PORT: "5178"
+      GITPEEK_DATA_DIR: /app/data
+      LITELLM_BASE_URL: http://litellm:4000
+      LITELLM_API_KEY: ${LITELLM_MASTER_KEY}
+      GITPEEK_MODEL: ${GITPEEK_MODEL:-gitpeek-default}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      LENS_TRACING_KEY: ${LENS_TRACING_KEY:-}
+      LENS_OTLP_ENDPOINT: ${LENS_OTLP_ENDPOINT:-http://host.docker.internal:4318/v1/traces}
+      LENS_PUBLIC_URL: ${LENS_PUBLIC_URL:-http://localhost:4318}
+      LENS_TRACE_URL_TEMPLATE: ${LENS_TRACE_URL_TEMPLATE:-}
+      GITPEEK_TELEMETRY: ${GITPEEK_TELEMETRY:-on}
+      GITPEEK_MAX_MODEL_CALLS: ${GITPEEK_MAX_MODEL_CALLS:-12}
+      GITPEEK_MAX_TOOL_CALLS: ${GITPEEK_MAX_TOOL_CALLS:-30}
+      GITPEEK_MAX_OUTPUT_TOKENS: ${GITPEEK_MAX_OUTPUT_TOKENS:-2000}
+    volumes:
+      - gitpeek-data:/app/data
+    ports:
+      - "127.0.0.1:${GITPEEK_PORT:-5178}:5178"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      litellm:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    restart: unless-stopped
+
+volumes:
+  gitpeek-data:
