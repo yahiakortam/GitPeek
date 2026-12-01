@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
-import { type Config, lensTraceUrl } from "./config.ts";
+import { type Config, lensSessionTraceId, lensTraceUrl } from "./config.ts";
 import { exportMarkdown } from "./export.ts";
 import type { GitHubClient } from "./github/client.ts";
 import { InvalidRepoError, parseRepoUrl } from "./github/repoUrl.ts";
@@ -53,7 +53,8 @@ export function createApp(deps: AppDeps): express.Express {
     next();
   });
 
-  const traceUrl = (traceId: string) => (deps.telemetry.enabled ? lensTraceUrl(config, traceId) : null);
+  const investigationTraceUrl = (investigationId: string) =>
+    deps.telemetry.enabled ? lensTraceUrl(config, lensSessionTraceId(investigationId)) : null;
   let modelCache: { at: number; models: string[] } | null = null;
 
   app.get("/api/status", (_req, res) => {
@@ -110,7 +111,7 @@ export function createApp(deps: AppDeps): express.Express {
     const turns = store.listTurns(investigation.id).map((turn) => ({
       ...turn,
       running: runs.isRunning(turn.id),
-      lensTraceUrl: turn.traceId ? traceUrl(turn.traceId) : null,
+      lensTraceUrl: turn.traceId ? investigationTraceUrl(investigation.id) : null,
     }));
     res.json({ investigation, turns, sources: store.listSources(investigation.id) });
   });
@@ -184,7 +185,7 @@ export function createApp(deps: AppDeps): express.Express {
   app.get("/api/investigations/:id/export.md", (req, res) => {
     const investigation = store.getInvestigation(String(req.params.id));
     if (!investigation) throw new HttpError(404, "Investigation not found");
-    const markdown = exportMarkdown(investigation, store.listTurns(investigation.id), store.listSources(investigation.id), traceUrl);
+    const markdown = exportMarkdown(investigation, store.listTurns(investigation.id), store.listSources(investigation.id), investigationTraceUrl(investigation.id));
     const name = `gitpeek-${investigation.owner}-${investigation.repo}-${investigation.id.slice(0, 8)}.md`.replace(/[^A-Za-z0-9._-]/g, "_");
     res.setHeader("Content-Type", "text/markdown; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${name}"`);

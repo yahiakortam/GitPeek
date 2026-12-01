@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../server/app.ts";
+import { lensSessionTraceId } from "../server/config.ts";
 import { harness, reply, report, toolCall, type Harness } from "./helpers.ts";
 
 const servers: Server[] = [];
@@ -68,7 +69,7 @@ describe("HTTP API", () => {
       turns: Array<{ status: string; lensTraceUrl: string | null; traceId: string }>;
     };
     expect(detail.turns[0].status).toBe("completed");
-    expect(detail.turns[0].lensTraceUrl).toBe(`http://localhost:4318/ui/?trace=${detail.turns[0].traceId}`);
+    expect(detail.turns[0].lensTraceUrl).toBe(`http://localhost:4318/ui/?trace=${lensSessionTraceId(investigation.id)}`);
 
     const exported = await fetch(`${base}/api/investigations/${investigation.id}/export.md`);
     expect(exported.headers.get("content-disposition")).toMatch(/attachment; filename="gitpeek-acme-widget-.*\.md"/);

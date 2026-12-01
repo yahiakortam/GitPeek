@@ -6,7 +6,13 @@ Gateway logging alone would show model calls but not the agent's tool calls or h
 
 ## Structure
 
-One investigation is one Lens session: `session.id` and `gen_ai.conversation.id` are both set to the investigation ID. Each question, including each follow-up, is one trace:
+One investigation is one Lens session: `session.id` and `gen_ai.conversation.id` are both set to the investigation ID.
+
+GitPeek starts a new OpenTelemetry trace for each question, including each follow-up. Lens 0.7.0, however, merges every span that carries `session.id` into a single trace for the whole session:
+- The merged trace's ID is the first 16 bytes of `sha256("litellm.claude.session.v1\0" + session)`.
+- Each span keeps its original trace ID in `lens.original_trace_id`.
+
+In Lens, an investigation therefore appears as one trace, and each question is a run inside it. GitPeek computes the merged ID to build its "Open in Lens" link. The per-question ID is shown as "Run …" under each answer, and in the Markdown export. A single question has this structure:
 
 ```
 invoke_agent gitpeek                 gen_ai.operation.name=invoke_agent

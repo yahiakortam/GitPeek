@@ -22,11 +22,12 @@ Run `docker compose up --build -d`, then open http://localhost:5178. Keep each p
 
 ## 3. Lens trace
 
-1. Click "Open trace in Lens" under an answer. If the link doesn't land on the trace, copy the trace ID with the button next to it and search for it in Lens Traces.
+1. Click "Open trace in Lens" under an answer. It opens the investigation's trace, where each question is a run.
 2. Check the following:
-   - The trace has one `invoke_agent gitpeek` span, with `chat` and `execute_tool` spans under it.
+   - Each run has one `invoke_agent gitpeek` span, with `chat` and `execute_tool` spans under it.
    - Token counts appear on the model calls.
-   - Both questions from scenario 2 share one session.
+   - Both questions from scenario 2 appear in the same Lens trace.
+   - The "Run …" ID under an answer matches that run's `lens.original_trace_id` attribute.
 
 ## 4. Cancellation
 

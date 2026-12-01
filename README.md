@@ -94,8 +94,8 @@ The stack is TypeScript throughout: Express on Node 24 for the server, and React
 
 [docs/telemetry.md](docs/telemetry.md) describes exactly what is sent, how spans relate, and how secrets are redacted. In short:
 
-- Each investigation is a Lens session.
-- Each question is one trace. It has an `invoke_agent gitpeek` span, a `chat` span for each model call, and an `execute_tool` span for each tool call.
+- Each investigation is one Lens session. Lens shows it as a single trace, and each question is a run inside that trace.
+- Each run has an `invoke_agent gitpeek` span, a `chat` span for each model call, and an `execute_tool` span for each tool call.
 - Token counts come from the gateway's response. When the gateway doesn't report a value, GitPeek leaves it out rather than recording zero.
 - If Lens is down, GitPeek keeps working and shows a warning.
 

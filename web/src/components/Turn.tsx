@@ -211,8 +211,14 @@ export function TurnView({
                   Open trace in Lens
                 </a>
               )}
-              <button type="button" className="link" onClick={copyTrace} aria-label="Copy Lens trace ID">
-                {copied ? "Copied" : `Trace ${turn.traceId.slice(0, 8)}…`}
+              <button
+                type="button"
+                className="link"
+                onClick={copyTrace}
+                aria-label="Copy this question's OpenTelemetry trace ID"
+                title="This question's own trace ID. Lens shows it as lens.original_trace_id inside the investigation's trace."
+              >
+                {copied ? "Copied" : `Run ${turn.traceId.slice(0, 8)}…`}
               </button>
             </span>
           )}

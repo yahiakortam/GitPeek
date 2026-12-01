@@ -1,6 +1,6 @@
 import type { Investigation, Report, Source, Turn } from "./store.ts";
 
-export function exportMarkdown(investigation: Investigation, turns: Turn[], sources: Source[], traceUrl: (traceId: string) => string | null): string {
+export function exportMarkdown(investigation: Investigation, turns: Turn[], sources: Source[], lensUrl: string | null): string {
   const repo = `${investigation.owner}/${investigation.repo}`;
   const lines: string[] = [
     `# GitPeek investigation: ${repo}`,
@@ -9,6 +9,7 @@ export function exportMarkdown(investigation: Investigation, turns: Turn[], sour
     `- Pinned commit: ${investigation.commitSha ? `[${investigation.commitSha}](https://github.com/${repo}/tree/${investigation.commitSha}) on ${investigation.defaultBranch}` : "not resolved"}`,
     `- Started: ${investigation.createdAt}`,
     `- Exported: ${new Date().toISOString()}`,
+    ...(lensUrl ? [`- Lens trace for this investigation: ${lensUrl}`] : []),
     "",
     "> Findings come from reading code, issues and pull requests. GitPeek does not run repository code, so runtime behavior was not reproduced.",
     "",
@@ -21,8 +22,7 @@ export function exportMarkdown(investigation: Investigation, turns: Turn[], sour
     lines.push(
       `Usage: ${usage.modelCalls} model calls, ${usage.toolCalls} tool calls, ${usage.inputTokens ?? "unavailable"} input tokens, ${usage.outputTokens ?? "unavailable"} output tokens, cost ${usage.costUsd === null ? "unavailable" : `$${usage.costUsd.toFixed(5)}`}${usage.model ? `, model ${usage.model}` : ""}`,
     );
-    const url = turn.traceId ? traceUrl(turn.traceId) : null;
-    if (turn.traceId) lines.push(`Lens trace: ${url ? `[${turn.traceId}](${url})` : turn.traceId}`);
+    if (turn.traceId) lines.push(`OpenTelemetry trace ID for this question: ${turn.traceId} (stored in Lens as lens.original_trace_id)`);
     lines.push("");
     if (turn.report) lines.push(...reportLines(turn.report, byRef));
     else lines.push("_No report was produced._", "");

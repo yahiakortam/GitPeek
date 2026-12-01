@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 const optionalSecret = z
@@ -53,6 +54,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
 export function testConfig(overrides: Partial<Config> = {}): Config {
   return { ...loadConfig({}), GITPEEK_TELEMETRY: "off", ...overrides };
+}
+
+/**
+ * Lens 0.7.0 merges every span that carries session.id into one trace per session, whose ID is the
+ * first 16 bytes of sha256("litellm.claude.session.v1\0" + session) (see
+ * src/worker/crates/traces/src/otlp/span.rs, session_trace_id). The span's own trace ID is kept as
+ * the lens.original_trace_id attribute. GitPeek sets session.id to the investigation ID, so this is
+ * the ID of the investigation's trace in Lens.
+ */
+export function lensSessionTraceId(sessionId: string): string {
+  return createHash("sha256").update(`litellm.claude.session.v1\0${sessionId}`).digest().subarray(0, 16).toString("hex");
 }
 
 export function lensTraceUrl(config: Config, traceId: string): string {
