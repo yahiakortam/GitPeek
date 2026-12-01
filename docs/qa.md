@@ -8,15 +8,15 @@ Run `docker compose up --build -d`, then open http://localhost:5178. Keep each p
 2. Check the following:
    - The activity feed shows "Pinned to main@<sha>" and then concise steps.
    - The answer has the badge "Answered".
-   - Each verified fact has at least one yellow source ID.
+   - Each claim under "Claims with quoted evidence" shows a quote and at least one yellow source ID.
 3. Hover over a source ID. The matching entry highlights in the Evidence panel.
-4. Click it. GitHub opens at `/blob/<pinned sha>/<path>#Lx-Ly`, and the lines support the claim.
+4. Click it. GitHub opens at `/blob/<pinned sha>/<path>#Lx-Ly`. Check that the lines contain the quote, and judge whether they support the claim. GitPeek only checks that the quote is present.
 
 ## 2. Follow-up
 
-1. Ask a follow-up such as "Which function decodes the protobuf payload?".
+1. Ask a follow-up that needs a detail the first answer didn't mention, such as "Which function decodes the protobuf payload?".
 2. Check the following:
-   - The new answer can reuse earlier source IDs.
+   - The new answer can reuse earlier source IDs. When it relies on earlier text, the activity feed shows "Recalling S…".
    - The pinned commit is unchanged.
    - The history entry shows "2 questions".
 

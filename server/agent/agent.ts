@@ -170,10 +170,20 @@ export async function runTurn(deps: AgentDeps, turn: Turn, options: RunOptions):
         const parsed = reportInput.safeParse(safeJson(submit.function.arguments));
         if (parsed.success) {
           const known = new Set(store.listSources(investigation.id).map((source) => source.ref));
-          report = validateReport(parsed.data, known, coverage);
+          report = validateReport(
+            parsed.data,
+            (ref) => (known.has(ref) ? (store.sourceExcerpt(investigation.id, ref) ?? "") : null),
+            coverage,
+          );
           if (report.removedCitations.length > 0) {
             emit(turn.id, "citations", `Removed citations to sources that were never retrieved: ${report.removedCitations.join(", ")}`);
           }
+          const unconfirmed = parsed.data.evidence_claims.length - report.quotedClaims.length;
+          emit(
+            turn.id,
+            unconfirmed > 0 ? "citations" : "checked",
+            `Quote check: ${report.quotedClaims.length} of ${parsed.data.evidence_claims.length} evidence claims quote their cited source${unconfirmed > 0 ? `; ${unconfirmed} moved to unconfirmed` : ""}`,
+          );
           status = lastCall ? "partial" : "completed";
           break;
         }
@@ -238,7 +248,16 @@ export async function runTurn(deps: AgentDeps, turn: Turn, options: RunOptions):
     failed: "Failed",
   };
   emit(turn.id, "finished", error && status !== "completed" ? `${labels[status]}: ${error}` : labels[status], { status });
-  trace.end({ status, answer: report?.answer, error: error ?? undefined, sourceCount, modelCalls: usage.modelCalls, toolCalls: usage.toolCalls });
+  trace.end({
+    status,
+    answer: report?.answer,
+    error: error ?? undefined,
+    sourceCount,
+    modelCalls: usage.modelCalls,
+    toolCalls: usage.toolCalls,
+    quotedClaims: report?.quotedClaims.length,
+    unconfirmedClaims: report?.inferences.length,
+  });
   await telemetry.flush();
 }
 
@@ -392,6 +411,8 @@ function describeCall(name: string, args: Record<string, unknown>): string {
       return "Listing releases";
     case "check_commit_in_release":
       return `Checking whether ${String(args.commit_sha).slice(0, 7)} is in ${String(args.tag)}`;
+    case "recall_source":
+      return `Recalling ${String(args.ref)} from earlier evidence`;
     default:
       return name;
   }

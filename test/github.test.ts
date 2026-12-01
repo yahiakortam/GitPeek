@@ -16,7 +16,7 @@ describe("GitHub access", () => {
       script: (_request, index) =>
         index === 0
           ? reply([toolCall("read_file", { path: "big.ts" }), toolCall("read_file", { path: "big.ts", start_line: 990, end_line: 2000 })])
-          : reply([report({ verified_facts: [] })]),
+          : reply([report({ evidence_claims: [] })]),
     });
     const { investigation } = await ask(h, "acme/widget", "q?");
     const tools = h.gateway.requests[1].messages.filter((message) => message.role === "tool").map((message) => message.content);

@@ -67,6 +67,7 @@ const inputs = {
   check_commit_in_release: z
     .object({ commit_sha: z.string().regex(/^[0-9a-f]{7,40}$/i), tag: z.string().min(1).max(100).regex(/^[A-Za-z0-9._\/-]+$/) })
     .strict(),
+  recall_source: z.object({ ref: z.string().regex(/^S\d{1,5}$/, "Use a source ID such as S3") }).strict(),
 } as const;
 
 export type ToolName = keyof typeof inputs;
@@ -74,11 +75,12 @@ export type ToolName = keyof typeof inputs;
 export const SUBMIT_REPORT = "submit_report";
 
 const claim = z.object({ text: z.string().min(1).max(2000), sources: z.array(z.string().regex(/^S\d+$/)).max(20).default([]) });
+const evidenceClaim = claim.extend({ quote: z.string().max(600).default("") });
 
 export const reportInput = z.object({
   summary: z.string().min(1).max(1200),
   answer: z.string().min(1).max(20_000),
-  verified_facts: z.array(claim).max(40).default([]),
+  evidence_claims: z.array(evidenceClaim).max(40).default([]),
   inferences: z.array(claim).max(30).default([]),
   unresolved: z.array(z.string().min(1).max(1000)).max(20).default([]),
   reproduction_steps: z.array(z.string().min(1).max(1000)).max(20).default([]),
@@ -105,6 +107,8 @@ const descriptions: Record<ToolName, string> = {
   list_releases: "List recent releases and tags of this repository.",
   check_commit_in_release:
     "Check whether a commit (for example a PR merge commit) is included in a release tag, using GitHub's compare API.",
+  recall_source:
+    "Return the stored text of a source retrieved earlier in this investigation (for example by a previous question), without contacting GitHub. Use it before relying on details of an earlier source.",
 };
 
 const parameterSchemas: Record<ToolName, Record<string, unknown>> = {
@@ -148,6 +152,7 @@ const parameterSchemas: Record<ToolName, Record<string, unknown>> = {
     required: ["commit_sha", "tag"],
     additionalProperties: false,
   },
+  recall_source: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"], additionalProperties: false },
 };
 
 const claimSchema = {
@@ -157,18 +162,33 @@ const claimSchema = {
   additionalProperties: false,
 };
 
+const evidenceClaimSchema = {
+  type: "object",
+  properties: {
+    text: { type: "string" },
+    sources: { type: "array", items: { type: "string" } },
+    quote: { type: "string", description: "A short verbatim excerpt (under 200 characters) copied from the cited source that shows the claim. No line numbers" },
+  },
+  required: ["text", "sources", "quote"],
+  additionalProperties: false,
+};
+
 export const reportSchema: ToolSchema = {
   type: "function",
   function: {
     name: SUBMIT_REPORT,
     description:
-      "Submit the final investigation report. Every verified fact must cite source IDs like S3 that you actually retrieved. Call this exactly once when you are done.",
+      "Submit the final investigation report. Every evidence claim must cite source IDs like S3 that you retrieved and include a verbatim quote from one of them. Call this exactly once when you are done.",
     parameters: {
       type: "object",
       properties: {
         summary: { type: "string", description: "Two or three sentence direct answer" },
         answer: { type: "string", description: "Markdown explanation citing sources inline as [S1]" },
-        verified_facts: { type: "array", items: claimSchema, description: "Facts directly shown by retrieved sources" },
+        evidence_claims: {
+          type: "array",
+          items: evidenceClaimSchema,
+          description: "Claims a retrieved source directly shows, each with a verbatim quote from that source. GitPeek checks that the quote appears in the source",
+        },
         inferences: { type: "array", items: claimSchema, description: "Reasonable conclusions not directly stated by a source" },
         unresolved: { type: "array", items: { type: "string" }, description: "Open questions this investigation could not settle" },
         reproduction_steps: {
@@ -178,7 +198,7 @@ export const reportSchema: ToolSchema = {
         },
         coverage_notes: { type: "array", items: { type: "string" }, description: "What was not checked or could not be retrieved" },
       },
-      required: ["summary", "answer", "verified_facts", "inferences", "unresolved", "reproduction_steps", "coverage_notes"],
+      required: ["summary", "answer", "evidence_claims", "inferences", "unresolved", "reproduction_steps", "coverage_notes"],
       additionalProperties: false,
     },
   },
@@ -243,6 +263,8 @@ export async function runTool(name: ToolName, args: Record<string, unknown>, ctx
       return listReleases(ctx);
     case "check_commit_in_release":
       return checkCommitInRelease(ctx, String(args.commit_sha), String(args.tag));
+    case "recall_source":
+      return recallSource(ctx, String(args.ref));
   }
 }
 
@@ -291,16 +313,16 @@ async function repoOverview(ctx: ToolContext): Promise<ToolOutput> {
   const files = await tree(ctx);
   const top = files.entries.filter((entry) => !entry.path.includes("/")).map((entry) => `${entry.type === "tree" ? "dir " : "file"} ${entry.path}`);
   const readme = files.entries.find((entry) => entry.type === "blob" && /^readme(\.[a-z]+)?$/i.test(entry.path));
-  const sources = [addSource(ctx, { kind: "repository", title: `${info.fullName} at ${ctx.commitSha.slice(0, 7)}`, url: treeUrl(ctx, ""), commitSha: ctx.commitSha })];
   let readmeText = "No README at the repository root.";
+  let readmeSource: NewSource | null = null;
   if (readme) {
     const raw = await ctx.github.getRawFile(ctx.ref, ctx.commitSha, readme.path, 200_000, ctx.signal);
     const lines = raw.text.split("\n");
     const end = Math.min(lines.length, 150);
-    sources.push(addSource(ctx, { kind: "file", title: `${readme.path} lines 1-${end}`, url: blobUrl(ctx, readme.path, 1, end), path: readme.path, startLine: 1, endLine: end, commitSha: ctx.commitSha }));
     readmeText = `${readme.path} (lines 1-${end} of ${lines.length}):\n${numbered(lines.slice(0, end), 1)}`;
+    readmeSource = { kind: "file", title: `${readme.path} lines 1-${end}`, url: blobUrl(ctx, readme.path, 1, end), path: readme.path, startLine: 1, endLine: end, commitSha: ctx.commitSha, excerpt: readmeText };
   }
-  const body = [
+  const meta = [
     `Repository: ${info.fullName}`,
     `Description: ${info.description ?? "none"}`,
     `Default branch: ${info.defaultBranch}; pinned commit: ${ctx.commitSha}`,
@@ -310,10 +332,10 @@ async function repoOverview(ctx: ToolContext): Promise<ToolOutput> {
     "",
     "Top-level entries:",
     ...top.slice(0, 120),
-    "",
-    readmeText,
   ].join("\n");
-  return output(ctx, "Read repository overview and README", sources, body);
+  const sources = [addSource(ctx, { kind: "repository", title: `${info.fullName} at ${ctx.commitSha.slice(0, 7)}`, url: treeUrl(ctx, ""), commitSha: ctx.commitSha, excerpt: meta })];
+  if (readmeSource) sources.push(addSource(ctx, readmeSource));
+  return output(ctx, "Read repository overview and README", sources, `${meta}\n\n${readmeText}`);
 }
 
 async function listDirectory(ctx: ToolContext, path: string): Promise<ToolOutput> {
@@ -327,8 +349,9 @@ async function listDirectory(ctx: ToolContext, path: string): Promise<ToolOutput
     .slice(0, 300)
     .map((entry) => `${entry.type === "tree" ? "dir " : "file"} ${entry.path}${entry.size !== undefined ? ` (${entry.size} bytes)` : ""}`);
   if (children.length > 300) lines.push(`… ${children.length - 300} more entries not shown`);
-  const source = addSource(ctx, { kind: "directory", title: `Directory ${path || "/"}`, url: treeUrl(ctx, path), path: path || null, commitSha: ctx.commitSha });
-  return output(ctx, `Listed ${path || "the repository root"}`, [source], lines.join("\n") || "(empty directory)");
+  const listing = lines.join("\n") || "(empty directory)";
+  const source = addSource(ctx, { kind: "directory", title: `Directory ${path || "/"}`, url: treeUrl(ctx, path), path: path || null, commitSha: ctx.commitSha, excerpt: listing });
+  return output(ctx, `Listed ${path || "the repository root"}`, [source], listing);
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -379,6 +402,7 @@ async function readFile(ctx: ToolContext, path: string, startLine?: number, endL
   const total = lines.length;
   const start = Math.min(Math.max(startLine ?? 1, 1), Math.max(total, 1));
   const end = Math.min(endLine && endLine >= start ? endLine : start + MAX_READ_LINES - 1, start + MAX_READ_LINES - 1, total);
+  const content = numbered(lines.slice(start - 1, end), start);
   const source = addSource(ctx, {
     kind: "file",
     title: `${path} lines ${start}-${end}`,
@@ -387,11 +411,12 @@ async function readFile(ctx: ToolContext, path: string, startLine?: number, endL
     startLine: start,
     endLine: end,
     commitSha: ctx.commitSha,
+    excerpt: content,
   });
   const notes: string[] = [`${path} at ${ctx.commitSha.slice(0, 7)}: lines ${start}-${end} of ${total}${raw.truncated ? " (file larger than 1 MB; only the first 1 MB was downloaded)" : ""}`];
   if (end < total) notes.push(`More lines exist after ${end}. Call read_file with start_line=${end + 1} if needed.`);
   if (raw.truncated) ctx.coverage.add(`${path} is larger than 1 MB; only its first 1 MB was examined`);
-  return output(ctx, `Read ${path} lines ${start}-${end}`, [source], `${notes.join("\n")}\n${numbered(lines.slice(start - 1, end), start)}`);
+  return output(ctx, `Read ${path} lines ${start}-${end}`, [source], `${notes.join("\n")}\n${content}`);
 }
 
 async function grepFiles(ctx: ToolContext, text: string, prefix: string, extensions?: string[]): Promise<ToolOutput> {
@@ -428,6 +453,7 @@ async function grepFiles(ctx: ToolContext, text: string, prefix: string, extensi
     const lines = item.file.text.split("\n");
     const hits = lines.flatMap((line, index) => (line.toLowerCase().includes(needle) ? [index + 1] : [])).slice(0, 8);
     if (hits.length === 0) continue;
+    const hitLines = hits.map((hit) => `  ${hit}: ${clip(lines[hit - 1])}`);
     sources.push(
       addSource(ctx, {
         kind: "file",
@@ -437,10 +463,10 @@ async function grepFiles(ctx: ToolContext, text: string, prefix: string, extensi
         startLine: hits[0],
         endLine: hits.length === 1 ? hits[0] : null,
         commitSha: ctx.commitSha,
+        excerpt: hitLines.join("\n"),
       }),
     );
-    results.push(`${item.entry.path} [${sources[sources.length - 1].ref}]`);
-    for (const hit of hits) results.push(`  ${hit}: ${clip(lines[hit - 1])}`);
+    results.push(`${item.entry.path} [${sources[sources.length - 1].ref}]`, ...hitLines);
   }
   const summary = `Searched ${scanned.length} files for “${text}” (${sources.length} with matches)`;
   return output(ctx, summary, sources, results.join("\n") || `No matches for “${text}” in ${scanned.length} files under ${prefix || "/"}.`);
@@ -476,13 +502,15 @@ async function searchIssues(ctx: ToolContext, q: string, type: "issue" | "pr" | 
   if (result.incomplete) ctx.coverage.add(`GitHub reported incomplete results for the issue search “${q}”`);
   const sources: Source[] = [];
   const lines = result.items.map((item) => {
+    const line = issueLine(item);
     const source = addSource(ctx, {
       kind: item.pull_request ? "pull_request" : "issue",
       title: `${item.pull_request ? "PR" : "Issue"} #${String(item.number)}: ${String(item.title)}`,
       url: String(item.html_url),
+      excerpt: line,
     });
     sources.push(source);
-    return `[${source.ref}] ${issueLine(item)}`;
+    return `[${source.ref}] ${line}`;
   });
   const extra = result.total > result.items.length ? `\nShowing ${result.items.length} of ${result.total}; refine the query to see others.` : "";
   return output(ctx, `Searched issues/PRs for “${q}” (${result.total} results)`, sources, `${lines.join("\n") || "No matching issues or pull requests."}${extra}`);
@@ -492,7 +520,6 @@ async function getIssue(ctx: ToolContext, number: number): Promise<ToolOutput> {
   const issue = await ctx.github.getIssue(ctx.ref, number, ctx.signal);
   const { comments, complete } = await ctx.github.getIssueComments(ctx.ref, number, 40, ctx.signal);
   const isPr = Boolean(issue.pull_request);
-  const source = addSource(ctx, { kind: isPr ? "pull_request" : "issue", title: `${isPr ? "PR" : "Issue"} #${number}: ${String(issue.title)}`, url: String(issue.html_url) });
   if (!complete) ctx.coverage.add(`Only the first ${comments.length} comments of #${number} were read`);
   const body = [
     issueLine(issue),
@@ -507,13 +534,13 @@ async function getIssue(ctx: ToolContext, number: number): Promise<ToolOutput> {
         `--- ${String((comment.user as Record<string, unknown> | undefined)?.login ?? "unknown")} at ${String(comment.created_at).slice(0, 10)}:\n${clipBlock(String(comment.body ?? ""), 1500)}`,
     ),
   ].join("\n");
+  const source = addSource(ctx, { kind: isPr ? "pull_request" : "issue", title: `${isPr ? "PR" : "Issue"} #${number}: ${String(issue.title)}`, url: String(issue.html_url), excerpt: body });
   return output(ctx, `Read ${isPr ? "PR" : "issue"} #${number} with ${comments.length} comments`, [source], body);
 }
 
 async function getPullRequest(ctx: ToolContext, number: number): Promise<ToolOutput> {
   const pr = await ctx.github.getPull(ctx.ref, number, ctx.signal);
   const files = await ctx.github.getPullFiles(ctx.ref, number, ctx.signal);
-  const source = addSource(ctx, { kind: "pull_request", title: `PR #${number}: ${String(pr.title)}`, url: String(pr.html_url) });
   const base = pr.base as Record<string, unknown> | undefined;
   const head = pr.head as Record<string, unknown> | undefined;
   if (files.length >= 100) ctx.coverage.add(`Only the first 100 changed files of PR #${number} were listed`);
@@ -530,6 +557,7 @@ async function getPullRequest(ctx: ToolContext, number: number): Promise<ToolOut
     "",
     "A merged pull request is not proof that a fix shipped in a release. Use check_commit_in_release for release questions.",
   ].join("\n");
+  const source = addSource(ctx, { kind: "pull_request", title: `PR #${number}: ${String(pr.title)}`, url: String(pr.html_url), excerpt: body });
   return output(ctx, `Read PR #${number} (${pr.merged ? "merged" : String(pr.state)})`, [source], body);
 }
 
@@ -539,34 +567,51 @@ async function searchDiscussions(ctx: ToolContext, q: string): Promise<ToolOutpu
   const lines = nodes
     .filter((node) => node.url)
     .map((node) => {
-      const source = addSource(ctx, { kind: "discussion", title: `Discussion #${String(node.number)}: ${String(node.title)}`, url: String(node.url) });
+      const text = `#${String(node.number)} ${String(node.title)} (${String((node.category as Record<string, unknown> | undefined)?.name ?? "")}, answered: ${node.answerChosenAt ? "yes" : "no"})\n${clipBlock(String(node.bodyText ?? ""), 1200)}`;
+      const source = addSource(ctx, { kind: "discussion", title: `Discussion #${String(node.number)}: ${String(node.title)}`, url: String(node.url), excerpt: text });
       sources.push(source);
-      return `[${source.ref}] #${String(node.number)} ${String(node.title)} (${String((node.category as Record<string, unknown> | undefined)?.name ?? "")}, answered: ${node.answerChosenAt ? "yes" : "no"})\n${clipBlock(String(node.bodyText ?? ""), 1200)}`;
+      return `[${source.ref}] ${text}`;
     });
   return output(ctx, `Searched discussions for “${q}” (${lines.length} results)`, sources, lines.join("\n\n") || "No matching discussions.");
 }
 
 async function listReleases(ctx: ToolContext): Promise<ToolOutput> {
   const releases = await ctx.github.listReleases(ctx.ref, ctx.signal);
-  const source = addSource(ctx, { kind: "release", title: `${ctx.ref.owner}/${ctx.ref.repo} releases`, url: `${repoUrl(ctx)}/releases` });
   const lines = releases.map(
     (release) =>
       `${String(release.tag_name)}${release.prerelease ? " (prerelease)" : ""}${release.draft ? " (draft)" : ""} published ${String(release.published_at ?? "n/a").slice(0, 10)}: ${String(release.name ?? "")}`,
   );
-  return output(ctx, `Listed ${releases.length} releases`, [source], lines.join("\n") || "No GitHub releases. The project may publish tags or packages elsewhere.");
+  const text = lines.join("\n") || "No GitHub releases. The project may publish tags or packages elsewhere.";
+  const source = addSource(ctx, { kind: "release", title: `${ctx.ref.owner}/${ctx.ref.repo} releases`, url: `${repoUrl(ctx)}/releases`, excerpt: text });
+  return output(ctx, `Listed ${releases.length} releases`, [source], text);
 }
 
 async function checkCommitInRelease(ctx: ToolContext, sha: string, tag: string): Promise<ToolOutput> {
   const comparison = await ctx.github.compare(ctx.ref, tag, sha, ctx.signal);
   const status = String(comparison.status);
   const included = status === "behind" || status === "identical";
-  const source = addSource(ctx, { kind: "comparison", title: `Compare ${tag}...${sha.slice(0, 12)}`, url: `${repoUrl(ctx)}/compare/${encodeURIComponent(tag)}...${sha}` });
   const verdict = included
     ? `Commit ${sha} IS contained in ${tag} (compare status: ${status}).`
     : status === "ahead"
       ? `Commit ${sha} is NOT contained in ${tag}: it is ${String(comparison.ahead_by)} commits ahead (compare status: ahead).`
       : `Commit ${sha} is NOT contained in ${tag}: histories diverged (ahead by ${String(comparison.ahead_by)}, behind by ${String(comparison.behind_by)}).`;
+  const source = addSource(ctx, { kind: "comparison", title: `Compare ${tag}...${sha.slice(0, 12)}`, url: `${repoUrl(ctx)}/compare/${encodeURIComponent(tag)}...${sha}`, excerpt: verdict });
   return output(ctx, `Checked whether ${sha.slice(0, 7)} is in ${tag}: ${included ? "yes" : "no"}`, [source], verdict);
+}
+
+async function recallSource(ctx: ToolContext, ref: string): Promise<ToolOutput> {
+  const source = ctx.store.listSources(ctx.investigationId).find((item) => item.ref === ref);
+  if (!source) throw new GitHubError("not_found", `${ref} is not a source in this investigation`);
+  const excerpt = ctx.store.sourceExcerpt(ctx.investigationId, ref);
+  if (!excerpt) {
+    throw new GitHubError("not_found", `GitPeek kept no text for ${ref}. Retrieve it again with the original tool (for example read_file)`);
+  }
+  const header = `${ref} = ${source.url}\n${source.title}, retrieved ${source.retrievedAt}${source.commitSha ? ` at commit ${source.commitSha}` : ""}`;
+  return {
+    content: wrapUntrusted([ref], `${header}\n${excerpt}`),
+    summary: `Recalled ${ref} (${source.title})`,
+    sources: [source],
+  };
 }
 
 function numbered(lines: string[], start: number): string {

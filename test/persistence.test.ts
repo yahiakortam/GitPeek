@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
 import { Store } from "../server/store.ts";
 import { ask, harness, reply, report, toolCall } from "./helpers.ts";
 
@@ -30,7 +31,8 @@ describe("persistent history", () => {
       expect.objectContaining({ id: investigation.id, owner: "acme", repo: "widget", turnCount: 1, lastStatus: "completed" }),
     ]);
     const saved = reopened.getTurn(turn.id)!;
-    expect(saved.report?.verifiedFacts).toEqual([{ text: "Fact", sources: ["S1"] }]);
+    expect(saved.report?.quotedClaims).toEqual([{ text: "login returns true", sources: ["S1"], quote: "return true;" }]);
+    expect(reopened.sourceExcerpt(investigation.id, "S1")).toBe("1: export function login() {\n2:   return true;\n3: }");
     expect(saved.usage.modelCalls).toBe(2);
     expect(reopened.listSources(investigation.id).map((source) => source.ref)).toEqual(["S1"]);
     expect(reopened.listEvents(turn.id).map((event) => event.kind)).toContain("finished");
@@ -49,6 +51,27 @@ describe("persistent history", () => {
     expect(reopened.getTurn(turn.id)).toMatchObject({ status: "failed", error: "GitPeek stopped before this question finished" });
     expect(reopened.activeTurn(investigation.id)).toBeNull();
     reopened.close();
+  });
+
+  it("upgrades databases from before excerpts were stored and shows old cited claims as unconfirmed", () => {
+    const path = tempDb();
+    mkdirSync(dirname(path), { recursive: true });
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`CREATE TABLE investigations (id TEXT PRIMARY KEY, owner TEXT NOT NULL, repo TEXT NOT NULL, title TEXT NOT NULL, commit_sha TEXT, default_branch TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE turns (id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL, seq INTEGER NOT NULL, question TEXT NOT NULL, status TEXT NOT NULL, report_json TEXT, error TEXT, trace_id TEXT, usage_json TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT);
+      CREATE TABLE sources (investigation_id TEXT NOT NULL, ref TEXT NOT NULL, ordinal INTEGER NOT NULL, turn_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, path TEXT, start_line INTEGER, end_line INTEGER, commit_sha TEXT, retrieved_at TEXT NOT NULL, PRIMARY KEY (investigation_id, ref), UNIQUE (investigation_id, url));
+      INSERT INTO investigations VALUES ('i', 'a', 'b', 't', NULL, NULL, '2026-01-01', '2026-01-01');
+      INSERT INTO turns VALUES ('t', 'i', 1, 'q', 'completed', '{"summary":"s","answer":"a","verifiedFacts":[{"text":"old fact","sources":["S1"]}],"inferences":[],"unresolved":[],"reproductionSteps":[],"coverageNotes":[],"removedCitations":[]}', NULL, NULL, '{}', '2026-01-01', NULL);
+      INSERT INTO sources VALUES ('i', 'S1', 1, 't', 'file', 'x', 'https://github.com/a/b/blob/s/x', 'x', 1, 2, 's', '2026-01-01');`);
+    legacy.close();
+
+    const store = new Store(path);
+    const report = store.getTurn("t")!.report!;
+    expect(report.quotedClaims).toEqual([]);
+    expect(report.inferences).toEqual([{ text: "old fact", sources: ["S1"] }]);
+    expect(report.coverageNotes.join(" ")).toContain("without quote checks");
+    expect(store.sourceExcerpt("i", "S1")).toBeNull();
+    store.close();
   });
 
   it("numbers sources per investigation and never duplicates the same URL", () => {

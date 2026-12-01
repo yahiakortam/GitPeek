@@ -54,7 +54,7 @@ describe("Lens telemetry", () => {
   });
 
   it("leaves token usage absent when the gateway does not report it instead of recording zero", async () => {
-    const h = harness({ script: () => reply([report({ verified_facts: [] })], { inputTokens: undefined, outputTokens: undefined, costUsd: undefined }) });
+    const h = harness({ script: () => reply([report({ evidence_claims: [] })], { inputTokens: undefined, outputTokens: undefined, costUsd: undefined }) });
     const { turn } = await ask(h, "acme/widget", "q?");
     const [chat] = byName(h.spans(), "chat ");
 
@@ -66,7 +66,7 @@ describe("Lens telemetry", () => {
   });
 
   it("gives follow-up questions their own trace in the same Lens session", async () => {
-    const h = harness({ script: () => reply([report({ verified_facts: [] })]) });
+    const h = harness({ script: () => reply([report({ evidence_claims: [] })]) });
     const first = await ask(h, "acme/widget", "one?");
     const second = await ask(h, "acme/widget", "two?", first.investigation.id);
     const roots = byName(h.spans(), "invoke_agent");
@@ -132,7 +132,7 @@ describe("Lens telemetry", () => {
     const big = `${"x".repeat(100)}\n`.repeat(3000);
     const h = harness({
       repos: { "acme/widget": { files: { "big.txt": big } } },
-      script: (_request, index) => (index === 0 ? reply([toolCall("read_file", { path: "big.txt" })]) : reply([report({ verified_facts: [] })])),
+      script: (_request, index) => (index === 0 ? reply([toolCall("read_file", { path: "big.txt" })]) : reply([report({ evidence_claims: [] })])),
     });
     await ask(h, "acme/widget", "q?");
     for (const span of h.spans()) {

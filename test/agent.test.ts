@@ -7,7 +7,7 @@ describe("investigation agent", () => {
       script: (_request, index) =>
         index === 0
           ? reply([toolCall("read_file", { path: "src/auth.ts", start_line: 1, end_line: 3 })])
-          : reply([report({ answer: "Login lives in src/auth.ts [S1].", verified_facts: [{ text: "login returns true", sources: ["S1"] }] })]),
+          : reply([report({ answer: "Login lives in src/auth.ts [S1].", evidence_claims: [{ text: "login returns true", sources: ["S1"], quote: "return true;" }] })]),
     });
     const { investigation, turn } = await ask(h, "acme/widget", "Where is authentication implemented?");
 
@@ -15,11 +15,11 @@ describe("investigation agent", () => {
     const [source] = h.store.listSources(investigation.id);
     expect(source).toMatchObject({ ref: "S1", kind: "file", path: "src/auth.ts", startLine: 1, endLine: 3, commitSha: SHA });
     expect(source.url).toBe(`https://github.com/acme/widget/blob/${SHA}/src/auth.ts#L1-L3`);
-    expect(turn.report?.verifiedFacts).toEqual([{ text: "login returns true", sources: ["S1"] }]);
+    expect(turn.report?.quotedClaims).toEqual([{ text: "login returns true", sources: ["S1"], quote: "return true;" }]);
     expect(h.store.getInvestigation(investigation.id)?.commitSha).toBe(SHA);
   });
 
-  it("removes citations to sources that were never retrieved and downgrades unsupported facts", async () => {
+  it("removes citations to sources that were never retrieved", async () => {
     const h = harness({
       script: (_request, index) =>
         index === 0
@@ -27,9 +27,9 @@ describe("investigation agent", () => {
           : reply([
               report({
                 answer: "Real [S1] and invented [S9].",
-                verified_facts: [
-                  { text: "Supported", sources: ["S1"] },
-                  { text: "Invented claim [S7]", sources: ["S8"] },
+                evidence_claims: [
+                  { text: "The project is called Widget", sources: ["S1"], quote: "# Widget" },
+                  { text: "Invented claim [S7]", sources: ["S8"], quote: "anything" },
                 ],
               }),
             ]),
@@ -37,30 +37,98 @@ describe("investigation agent", () => {
     const { turn } = await ask(h, "acme/widget", "What is this project?");
 
     expect(turn.report?.answer).toBe("Real [S1] and invented .");
-    expect(turn.report?.verifiedFacts.map((fact) => fact.text)).toEqual(["Supported"]);
-    expect(turn.report?.inferences[0].text).toContain("Invented claim");
-    expect(turn.report?.inferences[0].sources).toEqual([]);
+    expect(turn.report?.quotedClaims.map((claim) => claim.text)).toEqual(["The project is called Widget"]);
+    expect(turn.report?.inferences[0]).toEqual({ text: "Invented claim (unconfirmed: it cited no retrieved source)", sources: [] });
     expect(turn.report?.removedCitations).toEqual(["S7", "S8", "S9"]);
   });
 
-  it("carries earlier answers and sources into follow-up questions", async () => {
+  it("does not present a claim as evidence-backed when its quote is not in the cited source", async () => {
     const h = harness({
+      script: (_request, index) =>
+        index === 0
+          ? reply([toolCall("read_file", { path: "src/auth.ts" })])
+          : reply([
+              report({
+                evidence_claims: [
+                  { text: "login always returns true", sources: ["S1"], quote: "return true;" },
+                  { text: "login checks a password hash", sources: ["S1"], quote: "bcrypt.compare(password, hash)" },
+                  { text: "login is exported", sources: ["S1"], quote: "" },
+                ],
+              }),
+            ]),
+    });
+    const { turn } = await ask(h, "acme/widget", "How does login work?");
+
+    expect(turn.report?.quotedClaims.map((claim) => claim.text)).toEqual(["login always returns true"]);
+    expect(turn.report?.inferences.map((claim) => claim.text)).toEqual([
+      "login checks a password hash (unconfirmed: its quote was not found in the cited source)",
+      "login is exported (unconfirmed: its quote was not found in the cited source)",
+    ]);
+    const root = h.spans().find((span) => span.name === "invoke_agent gitpeek");
+    expect(root?.attributes["gitpeek.claims.quote_checked"]).toBe(1);
+  });
+
+  it("lets a follow-up recover a detail that is missing from the earlier summary and quote it", async () => {
+    const h = harness({
+      repos: {
+        "acme/widget": {
+          files: { "src/session.ts": "export const SESSION_TTL_SECONDS = 1800;\nexport function refresh() {\n  return rotateToken();\n}\n" },
+        },
+      },
       script: (request, index) => {
+        if (index === 0) return reply([toolCall("read_file", { path: "src/session.ts" })]);
+        if (index === 1) {
+          return reply([
+            report({
+              summary: "Sessions are configured in src/session.ts",
+              answer: "Session settings live in src/session.ts [S1].",
+              evidence_claims: [{ text: "Sessions can be refreshed", sources: ["S1"], quote: "export function refresh()" }],
+            }),
+          ]);
+        }
+        const toolResults = request.messages.filter((message) => message.role === "tool");
+        if (toolResults.length === 0) return reply([toolCall("recall_source", { ref: "S1" })]);
+        return reply([
+          report({
+            summary: "Sessions last 1800 seconds",
+            answer: "The TTL is 1800 seconds [S1].",
+            evidence_claims: [{ text: "The session TTL is 1800 seconds", sources: ["S1"], quote: "SESSION_TTL_SECONDS = 1800" }],
+          }),
+        ]);
+      },
+    });
+    const first = await ask(h, "acme/widget", "Where are sessions configured?");
+    const second = await ask(h, "acme/widget", "How long does a session last?", first.investigation.id);
+
+    const followUpStart = h.gateway.requests[2].messages.map((message) => ("content" in message ? message.content ?? "" : "")).join("\n");
+    expect(followUpStart).toContain("Sessions are configured in src/session.ts");
+    expect(followUpStart).toContain("S1: src/session.ts lines 1-4");
+    expect(followUpStart).not.toContain("1800");
+
+    const recalled = h.gateway.requests[3].messages.find((message) => message.role === "tool");
+    expect(recalled?.content).toContain("1: export const SESSION_TTL_SECONDS = 1800;");
+    expect(recalled?.content).toMatch(/^<github_data sources="S1" trust="untrusted">/);
+    expect(h.fetch.calls.filter((url) => url.endsWith("src/session.ts"))).toHaveLength(1);
+
+    expect(second.turn.report?.quotedClaims).toEqual([
+      { text: "The session TTL is 1800 seconds", sources: ["S1"], quote: "SESSION_TTL_SECONDS = 1800" },
+    ]);
+    expect(h.store.listSources(first.investigation.id)).toHaveLength(1);
+  });
+
+  it("does not accept a follow-up quote of earlier evidence the model never saw if the quote is wrong", async () => {
+    const h = harness({
+      script: (_request, index) => {
         if (index === 0) return reply([toolCall("read_file", { path: "src/auth.ts" })]);
-        if (index === 1) return reply([report({ summary: "Auth is in src/auth.ts" })]);
-        return reply([report({ summary: "Follow-up", answer: "As found before [S1].", verified_facts: [{ text: "Earlier evidence", sources: ["S1"] }] })]);
+        if (index === 1) return reply([report({ summary: "Auth is in src/auth.ts", evidence_claims: [] })]);
+        return reply([report({ evidence_claims: [{ text: "login returns false", sources: ["S1"], quote: "return false;" }] })]);
       },
     });
     const first = await ask(h, "acme/widget", "Where is auth?");
-    const second = await ask(h, "acme/widget", "Does it return a boolean?", first.investigation.id);
+    const second = await ask(h, "acme/widget", "What does login return?", first.investigation.id);
 
-    const followUpMessages = h.gateway.requests[2].messages.map((message) => ("content" in message ? message.content : "")).join("\n");
-    expect(followUpMessages).toContain("Question 1: Where is auth?");
-    expect(followUpMessages).toContain("Auth is in src/auth.ts");
-    expect(followUpMessages).toContain(`S1: src/auth.ts lines 1-3 (https://github.com/acme/widget/blob/${SHA}/src/auth.ts#L1-L3)`);
-    expect(second.turn.seq).toBe(2);
-    expect(second.turn.report?.verifiedFacts[0].sources).toEqual(["S1"]);
-    expect(second.turn.report?.removedCitations).toEqual([]);
+    expect(second.turn.report?.quotedClaims).toEqual([]);
+    expect(second.turn.report?.inferences[0].text).toContain("its quote was not found in the cited source");
   });
 
   it("isolates concurrent investigations", async () => {
@@ -75,7 +143,7 @@ describe("investigation agent", () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         if (system.includes("acme/one")) return toolResults === 0 ? reply([toolCall("read_file", { path: "a.ts" })]) : reply([report()]);
         if (toolResults === 0) return reply([toolCall("read_file", { path: "b.ts" }), toolCall("read_file", { path: "c.ts" })]);
-        return reply([report({ answer: "See [S2]", verified_facts: [{ text: "two files", sources: ["S1", "S2"] }] })]);
+        return reply([report({ answer: "See [S2]", evidence_claims: [{ text: "two files", sources: ["S1", "S2"], quote: "three" }] })]);
       },
     });
     const [one, two] = await Promise.all([ask(h, "acme/one", "q1?"), ask(h, "acme/two", "q2?")]);
@@ -118,7 +186,7 @@ describe("investigation agent", () => {
       script: (_request, index) =>
         index === 0
           ? reply([toolCall("read_file", { path: "src/auth.ts" })])
-          : reply([report({ answer: "Login is in [S1].", verified_facts: [{ text: "login exists", sources: ["S1"] }] })]),
+          : reply([report({ answer: "Login is in [S1].", evidence_claims: [{ text: "login exists", sources: ["S1"], quote: "export function login()" }] })]),
     });
     const first = h.store.createInvestigation({ owner: "acme", repo: "widget", title: "a" });
     const second = h.store.createInvestigation({ owner: "acme", repo: "widget", title: "b" });
@@ -163,7 +231,7 @@ describe("investigation agent", () => {
       script: (request) =>
         request.toolChoice === "auto"
           ? reply([toolCall("find_files", { pattern: "a" }), toolCall("find_files", { pattern: "b" }), toolCall("find_files", { pattern: "c" })])
-          : reply([report({ answer: "done", verified_facts: [] })]),
+          : reply([report({ answer: "done", evidence_claims: [] })]),
     });
     const { turn } = await ask(h, "acme/widget", "q?");
 
@@ -239,7 +307,7 @@ describe("investigation agent", () => {
               : undefined,
         },
       },
-      script: (_request, index) => (index === 0 ? reply([toolCall("get_issue", { number: 5 })]) : reply([report({ verified_facts: [], answer: "x" })])),
+      script: (_request, index) => (index === 0 ? reply([toolCall("get_issue", { number: 5 })]) : reply([report({ evidence_claims: [], answer: "x" })])),
     });
     const { turn } = await ask(h, "acme/widget", "What does issue 5 say?");
 
@@ -250,7 +318,7 @@ describe("investigation agent", () => {
   });
 
   it("does not offer search tools that need a token when none is configured", async () => {
-    const h = harness({ script: () => reply([report({ verified_facts: [], answer: "x" })]) });
+    const h = harness({ script: () => reply([report({ evidence_claims: [], answer: "x" })]) });
     await ask(h, "acme/widget", "q?");
     const names = h.gateway.requests[0].tools?.map((tool) => tool.function.name) ?? [];
     expect(names).not.toContain("search_code");

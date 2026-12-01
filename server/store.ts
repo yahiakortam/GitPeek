@@ -19,12 +19,13 @@ export interface Investigation {
 export interface Claim {
   text: string;
   sources: string[];
+  quote?: string;
 }
 
 export interface Report {
   summary: string;
   answer: string;
-  verifiedFacts: Claim[];
+  quotedClaims: Claim[];
   inferences: Claim[];
   unresolved: string[];
   reproductionSteps: string[];
@@ -80,10 +81,13 @@ export interface Source {
   retrievedAt: string;
 }
 
+export const MAX_EXCERPT_CHARS = 24_000;
+
 export interface NewSource {
   kind: SourceKind;
   title: string;
   url: string;
+  excerpt?: string;
   path?: string | null;
   startLine?: number | null;
   endLine?: number | null;
@@ -139,6 +143,7 @@ CREATE TABLE IF NOT EXISTS sources (
   end_line INTEGER,
   commit_sha TEXT,
   retrieved_at TEXT NOT NULL,
+  excerpt TEXT,
   PRIMARY KEY (investigation_id, ref),
   UNIQUE (investigation_id, url)
 );
@@ -162,6 +167,8 @@ export class Store {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(SCHEMA);
+    const columns = (this.db.prepare("PRAGMA table_info(sources)").all() as Row[]).map((column) => String(column.name));
+    if (!columns.includes("excerpt")) this.db.exec("ALTER TABLE sources ADD COLUMN excerpt TEXT");
     this.db
       .prepare(
         "UPDATE turns SET status = 'failed', error = 'GitPeek stopped before this question finished', finished_at = ? WHERE status IN ('queued', 'running')",
@@ -328,7 +335,14 @@ export class Store {
     const existing = this.db
       .prepare("SELECT * FROM sources WHERE investigation_id = ? AND url = ?")
       .get(investigationId, source.url) as Row | undefined;
-    if (existing) return toSource(existing);
+    if (existing) {
+      if (source.excerpt) {
+        this.db
+          .prepare("UPDATE sources SET excerpt = ? WHERE investigation_id = ? AND ref = ?")
+          .run(source.excerpt.slice(0, MAX_EXCERPT_CHARS), investigationId, String(existing.ref));
+      }
+      return toSource(existing);
+    }
     const next = this.db
       .prepare("SELECT COALESCE(MAX(ordinal), 0) + 1 AS next FROM sources WHERE investigation_id = ?")
       .get(investigationId) as Row;
@@ -348,8 +362,8 @@ export class Store {
     };
     this.db
       .prepare(
-        `INSERT INTO sources (investigation_id, ref, ordinal, turn_id, kind, title, url, path, start_line, end_line, commit_sha, retrieved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sources (investigation_id, ref, ordinal, turn_id, kind, title, url, path, start_line, end_line, commit_sha, retrieved_at, excerpt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         investigationId,
@@ -364,8 +378,16 @@ export class Store {
         created.endLine,
         created.commitSha,
         created.retrievedAt,
+        source.excerpt ? source.excerpt.slice(0, MAX_EXCERPT_CHARS) : null,
       );
     return created;
+  }
+
+  sourceExcerpt(investigationId: string, ref: string): string | null {
+    const row = this.db
+      .prepare("SELECT excerpt FROM sources WHERE investigation_id = ? AND ref = ?")
+      .get(investigationId, ref) as Row | undefined;
+    return row ? ((row.excerpt as string | null) ?? null) : null;
   }
 
   listSources(investigationId: string): Source[] {
@@ -404,12 +426,26 @@ function toTurn(row: Row): Turn {
     seq: Number(row.seq),
     question: String(row.question),
     status: row.status as TurnStatus,
-    report: row.report_json ? (JSON.parse(String(row.report_json)) as Report) : null,
+    report: row.report_json ? normalizeReport(JSON.parse(String(row.report_json)) as Report & { verifiedFacts?: Claim[] }) : null,
     error: (row.error as string | null) ?? null,
     traceId: (row.trace_id as string | null) ?? null,
     usage: JSON.parse(String(row.usage_json)) as Usage,
     startedAt: String(row.started_at),
     finishedAt: (row.finished_at as string | null) ?? null,
+  };
+}
+
+function normalizeReport(report: Report & { verifiedFacts?: Claim[] }): Report {
+  if (report.quotedClaims) return report;
+  const legacy = report.verifiedFacts ?? [];
+  const { verifiedFacts: _legacy, ...rest } = report;
+  return {
+    ...rest,
+    quotedClaims: [],
+    inferences: [...legacy, ...report.inferences],
+    coverageNotes: legacy.length
+      ? [...report.coverageNotes, "Saved by an earlier GitPeek version without quote checks, so its cited claims are listed as unconfirmed"]
+      : report.coverageNotes,
   };
 }
 

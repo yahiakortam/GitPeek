@@ -24,7 +24,10 @@ const h = harness({
       report({
         summary: "Authentication is handled in the Rust server crate.",
         answer: "Authentication lives in `src/worker/crates/server/src/auth.rs` [S3]. The README describes Lens as self-hosted [S2].\n\n- Tokens are checked before handling requests [S3]\n- A related issue discussed missing session IDs [S4]",
-        verified_facts: [{ text: "auth.rs contains the authentication code", sources: ["S3"] }],
+        evidence_claims: [
+          { text: "auth.rs contains the authentication code", sources: ["S3"], quote: "// line 12 of auth" },
+          { text: "Tokens are hashed with argon2", sources: ["S3"], quote: "argon2::hash" },
+        ],
         inferences: [{ text: "Session handling is probably shared with trace ingestion", sources: ["S4"] }],
         unresolved: ["Whether tracing keys are scoped per team was not checked."],
         reproduction_steps: ["Start Lens locally and send an OTLP request without a key; expect HTTP 401."],

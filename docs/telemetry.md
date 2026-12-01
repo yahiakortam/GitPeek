@@ -20,7 +20,7 @@ Every span carries `session.id`, `gen_ai.agent.name=gitpeek`, `gitpeek.turn.id` 
 
 | Span | Recorded |
 | --- | --- |
-| `invoke_agent gitpeek` | The question (`gen_ai.input.messages`), the final answer (`gen_ai.output.messages`), `git_repo_url`, `git_commit_sha`, `gitpeek.status` (completed, partial, cancelled or failed), source, model-call and tool-call counts, and an error status when the question failed |
+| `invoke_agent gitpeek` | The question (`gen_ai.input.messages`), the final answer (`gen_ai.output.messages`), `git_repo_url`, `git_commit_sha`, `gitpeek.status` (completed, partial, cancelled or failed), source, model-call and tool-call counts, `gitpeek.claims.quote_checked` and `gitpeek.claims.inferred_or_unconfirmed`, and an error status when the question failed |
 | `chat <model>` | The request messages and the response, including tool calls. Also `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.usage.input_tokens`/`output_tokens`, `litellm.call_id`, `gitpeek.litellm.response_cost_usd`, and the finish reason |
 | `execute_tool <name>` | `gen_ai.tool.name`, `gen_ai.tool.call.id`, the arguments, the result as the model saw it, the source IDs it produced (`gitpeek.sources`), whether the result came from the per-question cache, and an error status when the tool failed |
 

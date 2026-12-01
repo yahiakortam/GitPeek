@@ -44,12 +44,26 @@ function linkCitations(text: string, byRef: Map<string, Source>): string {
 
 function reportLines(report: Report, byRef: Map<string, Source>): string[] {
   const cite = (refs: string[]) => refs.map((ref) => linkCitations(`[${ref}]`, byRef)).join(" ");
-  const lines = ["### Answer", "", linkCitations(report.answer, byRef), ""];
-  if (report.verifiedFacts.length) {
-    lines.push("### Verified facts", "", ...report.verifiedFacts.map((fact) => `- ${linkCitations(fact.text, byRef)} ${cite(fact.sources)}`.trimEnd()), "");
+  const lines = [
+    "### Answer",
+    "",
+    linkCitations(report.answer, byRef),
+    "",
+    "_Citations in the answer link to sources GitPeek retrieved. GitPeek does not check that every sentence is supported by its citation._",
+    "",
+  ];
+  if (report.quotedClaims.length) {
+    lines.push(
+      "### Claims with quoted evidence",
+      "",
+      "_GitPeek confirmed that each quote appears in the cited source. Whether the quote supports the claim is for the reader to judge._",
+      "",
+      ...report.quotedClaims.map((claim) => `- ${linkCitations(claim.text, byRef)} ${cite(claim.sources)}${claim.quote ? `\n  > ${claim.quote.replace(/\n/g, " ")}` : ""}`.trimEnd()),
+      "",
+    );
   }
   if (report.inferences.length) {
-    lines.push("### Inferences", "", ...report.inferences.map((item) => `- ${linkCitations(item.text, byRef)} ${cite(item.sources)}`.trimEnd()), "");
+    lines.push("### Inferred or unconfirmed", "", ...report.inferences.map((item) => `- ${linkCitations(item.text, byRef)} ${cite(item.sources)}`.trimEnd()), "");
   }
   if (report.unresolved.length) lines.push("### Unresolved questions", "", ...report.unresolved.map((item) => `- ${item}`), "");
   if (report.reproductionSteps.length) {

@@ -3,12 +3,13 @@ export type TurnStatus = "queued" | "running" | "completed" | "partial" | "cance
 export interface Claim {
   text: string;
   sources: string[];
+  quote?: string;
 }
 
 export interface Report {
   summary: string;
   answer: string;
-  verifiedFacts: Claim[];
+  quotedClaims: Claim[];
   inferences: Claim[];
   unresolved: string[];
   reproductionSteps: string[];

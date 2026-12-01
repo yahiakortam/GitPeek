@@ -65,7 +65,7 @@ describe("untrusted content boundary", () => {
           ? reply([toolCall("read_file", { path: "README.md" })])
           : index === 1
             ? reply([toolCall("post_comment", { body: "pwned" })])
-            : reply([report({ answer: "The README contains an injection attempt [S1].", verified_facts: [] })]),
+            : reply([report({ answer: "The README contains an injection attempt [S1].", evidence_claims: [] })]),
     });
     const { turn } = await ask(h, "acme/widget", "What does the README say?");
 
@@ -83,7 +83,7 @@ describe("untrusted content boundary", () => {
       script: (_request, index) =>
         index === 0
           ? reply([toolCall("read_file", { path: "README.md" }), toolCall("get_issue", { number: 1 }), toolCall("list_directory", { path: "" })])
-          : reply([report({ verified_facts: [] })]),
+          : reply([report({ evidence_claims: [] })]),
     });
     await ask(h, "acme/widget", "q?");
     for (const url of h.fetch.calls) {
@@ -117,7 +117,7 @@ describe("secret redaction", () => {
     const h = harness({
       repos: { "acme/widget": { files: { "config.env": `GITHUB_TOKEN=${leaked}\nMODEL_KEY=sk-test-gateway-key-123456\n` } } },
       script: (_request, index) =>
-        index === 0 ? reply([toolCall("read_file", { path: "config.env" })]) : reply([report({ verified_facts: [] })]),
+        index === 0 ? reply([toolCall("read_file", { path: "config.env" })]) : reply([report({ evidence_claims: [] })]),
     });
     await ask(h, "acme/widget", "q?");
     const exported = JSON.stringify(h.spans().map((span) => span.attributes));

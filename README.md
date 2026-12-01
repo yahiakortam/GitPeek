@@ -13,9 +13,10 @@ GitPeek has three parts:
 - Starts a new investigation from a repository URL and a question, and saves it in a local history you can return to.
 - Pins each investigation to one commit, so every code citation is a permanent link such as `.../blob/<sha>/src/auth.ts#L10-L42`.
 - Streams a live activity feed, such as "Reading src/auth.ts lines 1-120". It shows these short summaries instead of the model's hidden reasoning.
-- Splits each answer into verified facts (each one cites a retrieved source), inferences, unresolved questions, reproduction steps for you to run later, and coverage gaps.
-- Removes any citation the model invents, and moves uncited "facts" to inferences.
-- Supports follow-up questions. A follow-up can see the earlier answers and evidence.
+- Splits each answer into claims with quoted evidence, inferred or unconfirmed claims, unresolved questions, reproduction steps for you to run later, and coverage gaps.
+- Checks every evidence claim mechanically: it must cite a source GitPeek actually retrieved, and include a short verbatim quote that appears in that source's stored text. Claims that fail either check are shown as unconfirmed, and invented citations are removed.
+  - The check proves the quote exists, not that it supports the claim, and the interface says so. GitPeek doesn't run a second model to grade answers.
+- Supports follow-up questions. A follow-up sees the earlier summaries and quote-checked claims. It can reload the full text of any earlier source with `recall_source`, without contacting GitHub again.
 - Cancels a running question, and keeps the evidence gathered before the cancel.
 - Exports an investigation as Markdown.
 - Links each answer to its trace in Lens.
@@ -70,6 +71,7 @@ The agent is one tool-calling loop in `server/agent/agent.ts`. On each step it s
 | `search_code`, `search_discussions` | GitHub code and Discussions search, only when a token is configured |
 | `search_issues`, `get_issue`, `get_pull_request` | Issues, pull requests, comments, merge status and changed files |
 | `list_releases`, `check_commit_in_release` | Whether a merged fix is actually contained in a release tag |
+| `recall_source` | The stored text of a source retrieved earlier in the investigation, such as by a previous question |
 | `submit_report` | The structured final report |
 
 Every tool is scoped to the one repository you are investigating. The model cannot name another repository, a URL or a shell command. Tool arguments are validated, and paths containing `..` are rejected.
@@ -81,6 +83,8 @@ Some important choices:
   - Repeated identical tool calls are answered from memory.
   - There is no retry loop. LiteLLM retries a failed provider call once.
 - **Concurrent investigations are isolated.** Each investigation has its own source numbering and state. Only one question runs per investigation at a time, and at most four run at once.
+  - Identical GitHub requests from different investigations share one cached request. Cancelling one investigation stops only its own wait, never the shared request.
+- **Retrieved text is kept, within limits.** Each source stores up to 24,000 characters of exactly what the tool returned. That text powers the quote check and `recall_source`.
 - **Credentials stay on the server.** The browser never receives the GitHub token, the gateway key or the Lens key. Raw file downloads are sent without the GitHub token.
 - **Storage is SQLite**, using the `node:sqlite` module built into Node. No native modules need to be compiled.
 

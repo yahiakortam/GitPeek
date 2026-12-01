@@ -71,15 +71,17 @@ function Activity({ events, live, open }: { events: ActivityEvent[]; live: boole
   );
 }
 
-function Claims({ title, claims, tone, sources }: { title: string; claims: Claim[]; tone: string; sources: Map<string, Source> }) {
+function Claims({ title, note, claims, tone, sources }: { title: string; note?: string; claims: Claim[]; tone: string; sources: Map<string, Source> }) {
   if (claims.length === 0) return null;
   return (
     <section className={`claims tone-${tone}`}>
       <h4>{title}</h4>
+      {note && <p className="claims-note">{note}</p>}
       <ul>
         {claims.map((claim, index) => (
           <li key={index}>
             <Markdown inline text={`${claim.text} ${claim.sources.map((ref) => `[${ref}]`).join(" ")}`} sources={sources} />
+            {claim.quote && <q className="quote">{claim.quote}</q>}
           </li>
         ))}
       </ul>
@@ -106,8 +108,15 @@ function ReportView({ report, sources }: { report: Report; sources: Map<string, 
   return (
     <div className="report">
       <Markdown text={report.answer} sources={sources} />
-      <Claims title="Verified in sources" claims={report.verifiedFacts} tone="verified" sources={sources} />
-      <Claims title="Inferred, not directly shown" claims={report.inferences} tone="inferred" sources={sources} />
+      <p className="claims-note">Citations link to the sources GitPeek retrieved. Individual sentences are not checked against them.</p>
+      <Claims
+        title="Claims with quoted evidence"
+        note="GitPeek confirmed each quote appears in the cited source. Whether the quote supports the claim is for you to judge."
+        claims={report.quotedClaims}
+        tone="verified"
+        sources={sources}
+      />
+      <Claims title="Inferred or unconfirmed" claims={report.inferences} tone="inferred" sources={sources} />
       <Plain title="Still unresolved" items={report.unresolved} tone="unresolved" />
       <Plain title="To reproduce later (GitPeek did not run these)" items={report.reproductionSteps} tone="steps" ordered />
       <Plain title="What this investigation did not cover" items={report.coverageNotes} tone="coverage" />

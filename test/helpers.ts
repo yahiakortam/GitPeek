@@ -128,7 +128,7 @@ export function report(overrides: Record<string, unknown> = {}): ToolCall {
   return toolCall("submit_report", {
     summary: "Summary",
     answer: "Answer citing [S1].",
-    verified_facts: [{ text: "Fact", sources: ["S1"] }],
+    evidence_claims: [{ text: "login returns true", sources: ["S1"], quote: "return true;" }],
     inferences: [],
     unresolved: [],
     reproduction_steps: [],

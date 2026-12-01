@@ -322,9 +322,20 @@ export class TurnTrace {
     this.finish(span, result.error);
   }
 
-  end(result: { status: string; answer?: string; error?: string; sourceCount: number; modelCalls: number; toolCalls: number }): void {
+  end(result: {
+    status: string;
+    answer?: string;
+    error?: string;
+    sourceCount: number;
+    modelCalls: number;
+    toolCalls: number;
+    quotedClaims?: number;
+    unconfirmedClaims?: number;
+  }): void {
     if (this.ended) return;
     this.ended = true;
+    if (result.quotedClaims !== undefined) this.root.setAttribute("gitpeek.claims.quote_checked", result.quotedClaims);
+    if (result.unconfirmedClaims !== undefined) this.root.setAttribute("gitpeek.claims.inferred_or_unconfirmed", result.unconfirmedClaims);
     this.root.setAttribute("gitpeek.status", result.status);
     this.root.setAttribute("gitpeek.source_count", result.sourceCount);
     this.root.setAttribute("gitpeek.model_calls", result.modelCalls);
