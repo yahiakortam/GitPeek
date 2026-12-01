@@ -15,7 +15,13 @@ function escapeAttr(value: string): string {
 }
 
 export function citationHtml(text: string, sources: Map<string, Source>): string {
-  return text.replace(/\[(S\d+)\]/g, (match, ref: string) => {
+  const split = text.replace(/\[\s*(S\d+(?:\s*[,;]\s*S\d+)+)\s*\]/g, (_match, group: string) =>
+    group
+      .split(/[,;]/)
+      .map((ref) => `[${ref.trim()}]`)
+      .join(""),
+  );
+  return split.replace(/\[(S\d+)\]/g, (match, ref: string) => {
     const source = sources.get(ref);
     if (!source) return match;
     return `<a class="cite" data-ref="${ref}" href="${escapeAttr(source.url)}" title="${escapeAttr(source.title)}">${ref}</a>`;

@@ -267,7 +267,7 @@ function InvestigationView({ id, status, onListChanged, onDeleted }: { id: strin
       const report = turn.report;
       if (!report) continue;
       const texts = [report.answer, ...report.quotedClaims.map((claim) => claim.text), ...report.inferences.map((item) => item.text)];
-      for (const text of texts) for (const match of text.matchAll(/\[(S\d+)\]/g)) refs.add(match[1]);
+      for (const text of texts) for (const match of text.matchAll(/S\d+/g)) refs.add(match[0]);
       for (const claim of [...report.quotedClaims, ...report.inferences]) for (const ref of claim.sources) refs.add(ref);
     }
     return refs;

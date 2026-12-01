@@ -2,6 +2,17 @@ import type { Claim, Report, Source } from "../store.ts";
 import type { ReportInput } from "./tools.ts";
 
 const CITATION = /\[(S\d+)\]/g;
+const CITATION_GROUP = /\[\s*(S\d+(?:\s*[,;]\s*S\d+)+)\s*\]/g;
+
+/** Rewrites grouped citations such as [S1, S3] into [S1][S3] so every ID is checked and linked. */
+export function splitCitationGroups(text: string): string {
+  return text.replace(CITATION_GROUP, (_match, group: string) =>
+    group
+      .split(/[,;]/)
+      .map((ref) => `[${ref.trim()}]`)
+      .join(""),
+  );
+}
 const MIN_QUOTE_FRAGMENT = 6;
 
 export type ExcerptLookup = (ref: string) => string | null;
@@ -33,7 +44,7 @@ export function validateReport(input: ReportInput, excerptFor: ExcerptLookup, co
   const removed = new Set<string>();
   const known = (ref: string) => excerptFor(ref) !== null;
   const cleanText = (text: string) =>
-    text.replace(CITATION, (match, ref: string) => {
+    splitCitationGroups(text).replace(CITATION, (match, ref: string) => {
       if (known(ref)) return match;
       removed.add(ref);
       return "";
@@ -44,7 +55,7 @@ export function validateReport(input: ReportInput, excerptFor: ExcerptLookup, co
       removed.add(ref);
       return false;
     });
-    const inline = [...claim.text.matchAll(CITATION)].map((match) => match[1]).filter(known);
+    const inline = [...splitCitationGroups(claim.text).matchAll(CITATION)].map((match) => match[1]).filter(known);
     return { text: cleanText(claim.text).trim(), sources: [...new Set([...sources, ...inline])] };
   };
 

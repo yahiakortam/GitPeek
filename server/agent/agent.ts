@@ -293,7 +293,8 @@ async function callModel(
     if (result.inputTokens !== undefined) usage.inputTokens = (usage.inputTokens ?? 0) + result.inputTokens;
     if (result.outputTokens !== undefined) usage.outputTokens = (usage.outputTokens ?? 0) + result.outputTokens;
     if (result.costUsd !== undefined) usage.costUsd = (usage.costUsd ?? 0) + result.costUsd;
-    if (result.responseModel) usage.model = result.responseModel;
+    const actualModel = result.deploymentModel ?? result.responseModel;
+    if (actualModel) usage.model = actualModel;
     const tokens =
       result.inputTokens !== undefined || result.outputTokens !== undefined
         ? `${result.inputTokens ?? "?"} in / ${result.outputTokens ?? "?"} out tokens`
@@ -317,6 +318,7 @@ async function callModel(
         ],
       },
       responseModel: result.responseModel,
+      deploymentModel: result.deploymentModel,
       responseId: result.responseId,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,

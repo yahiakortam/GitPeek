@@ -29,6 +29,7 @@ export interface ChatResult {
   finishReason?: string;
   responseId?: string;
   responseModel?: string;
+  deploymentModel?: string;
   inputTokens?: number;
   outputTokens?: number;
   costUsd?: number;
@@ -59,12 +60,36 @@ export class LiteLLMGateway implements ModelGateway {
   private readonly apiKey?: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly minIntervalMs: number;
+  private nextSlot = 0;
 
-  constructor(options: { baseUrl: string; apiKey?: string; timeoutMs: number; fetch?: typeof fetch }) {
+  constructor(options: { baseUrl: string; apiKey?: string; timeoutMs: number; fetch?: typeof fetch; minIntervalMs?: number }) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
     this.timeoutMs = options.timeoutMs;
     this.fetchImpl = options.fetch ?? fetch;
+    this.minIntervalMs = options.minIntervalMs ?? 0;
+  }
+
+  /** Spaces model requests from this process at least minIntervalMs apart, to stay under per-minute provider quotas. */
+  private async pace(signal: AbortSignal): Promise<void> {
+    if (this.minIntervalMs <= 0) return;
+    const now = Date.now();
+    const slot = Math.max(now, this.nextSlot);
+    this.nextSlot = slot + this.minIntervalMs;
+    const wait = slot - now;
+    if (wait <= 0) return;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, wait);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new ModelError("cancelled", "The investigation was cancelled"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   async listModels(signal: AbortSignal): Promise<string[]> {
@@ -86,6 +111,7 @@ export class LiteLLMGateway implements ModelGateway {
     }
     const headers: Record<string, string> = {};
     if (request.traceparent) headers.traceparent = request.traceparent;
+    await this.pace(request.signal);
     const response = await this.send(
       "/v1/chat/completions",
       { method: "POST", body: JSON.stringify(body), headers },
@@ -109,6 +135,7 @@ export class LiteLLMGateway implements ModelGateway {
       finishReason: choice.finish_reason,
       responseId: data.id,
       responseModel: data.model,
+      deploymentModel: response.headers.get("x-litellm-model-name") || undefined,
       inputTokens: finiteInt(data.usage?.prompt_tokens),
       outputTokens: finiteInt(data.usage?.completion_tokens),
       costUsd: parseCost(response.headers.get("x-litellm-response-cost")),
@@ -149,13 +176,20 @@ export class LiteLLMGateway implements ModelGateway {
     if (status === 401 || status === 403) {
       throw new ModelError("unauthorized", `The LiteLLM gateway rejected GitPeek's key (HTTP ${status}). ${detail}`, status);
     }
-    if (status === 429) throw new ModelError("rate_limited", `The model provider is rate limiting requests. ${detail}`, status);
+    if (status === 429) throw new ModelError("rate_limited", rateLimitMessage(detail), status);
     if (/budget/i.test(detail)) throw new ModelError("budget", `LiteLLM budget exceeded. ${detail}`, status);
     if (status === 400 || status === 404 || status === 422) {
       throw new ModelError("bad_request", `The gateway rejected the request (HTTP ${status}). ${detail}`, status);
     }
     throw new ModelError("unavailable", `The gateway returned HTTP ${status}. ${detail}`, status);
   }
+}
+
+export function rateLimitMessage(detail: string): string {
+  const quota = /limit:\s*(\d+),\s*model:\s*([\w.:/-]+)/i.exec(detail);
+  const perMinute = /per\s*minute/i.test(detail);
+  const scope = quota ? ` (limit ${quota[1]} requests${perMinute ? " per minute" : ""} for ${quota[2]})` : "";
+  return `The model provider is rate limiting requests${scope}. Wait a minute and ask again, or set GITPEEK_MIN_MODEL_INTERVAL_MS to pace requests.`;
 }
 
 async function errorDetail(response: Response): Promise<string> {
@@ -165,13 +199,21 @@ async function errorDetail(response: Response): Promise<string> {
       const parsed = JSON.parse(text) as { error?: { message?: unknown } | string; detail?: unknown };
       const error = parsed.error;
       const message = typeof error === "string" ? error : error?.message ?? parsed.detail ?? text;
-      return String(message).slice(0, 600);
+      return tidy(String(message));
     } catch {
-      return text.slice(0, 600);
+      return tidy(text);
     }
   } catch {
     return "";
   }
+}
+
+function tidy(text: string): string {
+  return text
+    .replace(/(litellm\.\w+Error:\s*)+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 400);
 }
 
 function finiteInt(value: unknown): number | undefined {

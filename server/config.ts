@@ -37,6 +37,7 @@ const schema = z.object({
   GITPEEK_GITHUB_TIMEOUT_MS: positiveInt(20_000, 120_000),
   GITPEEK_MAX_RETRIEVED_CHARS: positiveInt(240_000, 5_000_000),
   GITPEEK_MAX_TOOL_RESULT_CHARS: positiveInt(14_000, 200_000),
+  GITPEEK_MIN_MODEL_INTERVAL_MS: z.coerce.number().int().min(0).max(60_000).default(0),
 });
 
 export type Config = z.infer<typeof schema>;

@@ -125,6 +125,7 @@ Manual QA scenarios are in [docs/qa.md](docs/qa.md).
 - Without `GITHUB_TOKEN`:
   - Code and discussion search are unavailable. The agent uses the file tree, `grep_files` and file reads instead.
   - GitHub's anonymous limit of 60 API requests per hour applies. Raw file reads don't count against it.
+- Free model tiers often have per-minute quotas. For example, Gemini's free tier allows 15 requests per minute for Flash-Lite. Set `GITPEEK_MIN_MODEL_INTERVAL_MS` (4100 for that quota) to space requests out. A question that still hits a quota stops with a short message and keeps the evidence gathered so far.
 - GitHub code search covers the default branch index, which can differ from the pinned commit. The agent is told to confirm hits with `read_file`.
 - GitHub can truncate the file tree of very large repositories. When that happens, GitPeek says so in the coverage notes.
 - Cost appears in GitPeek when LiteLLM reports it in the `x-litellm-response-cost` header. Lens prices model calls only from a connected LiteLLM gateway's own spend records, so in standalone Lens the cost column stays empty. See docs/telemetry.md.

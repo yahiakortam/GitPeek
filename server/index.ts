@@ -24,6 +24,7 @@ const gateway = new LiteLLMGateway({
   baseUrl: config.LITELLM_BASE_URL,
   apiKey: config.LITELLM_API_KEY,
   timeoutMs: config.GITPEEK_MODEL_TIMEOUT_MS,
+  minIntervalMs: config.GITPEEK_MIN_MODEL_INTERVAL_MS,
 });
 const telemetry = new Telemetry({
   enabled: config.GITPEEK_TELEMETRY === "on",

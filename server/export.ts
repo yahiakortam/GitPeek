@@ -1,3 +1,4 @@
+import { splitCitationGroups } from "./agent/report.ts";
 import type { Investigation, Report, Source, Turn } from "./store.ts";
 
 export function exportMarkdown(investigation: Investigation, turns: Turn[], sources: Source[], lensUrl: string | null): string {
@@ -36,7 +37,7 @@ export function exportMarkdown(investigation: Investigation, turns: Turn[], sour
 }
 
 function linkCitations(text: string, byRef: Map<string, Source>): string {
-  return text.replace(/\[(S\d+)\]/g, (match, ref: string) => {
+  return splitCitationGroups(text).replace(/\[(S\d+)\]/g, (match, ref: string) => {
     const source = byRef.get(ref);
     return source ? `[[${ref}]](${source.url})` : match;
   });

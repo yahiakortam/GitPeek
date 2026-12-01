@@ -275,6 +275,7 @@ export class TurnTrace {
     result: {
       output?: TraceMessage;
       responseModel?: string;
+      deploymentModel?: string;
       responseId?: string;
       inputTokens?: number;
       outputTokens?: number;
@@ -285,7 +286,9 @@ export class TurnTrace {
     },
   ): void {
     if (result.output) this.setText(span, "gen_ai.output.messages", messagesJson([result.output]), MAX_MESSAGES_CHARS);
-    if (result.responseModel) span.setAttribute("gen_ai.response.model", result.responseModel);
+    const actualModel = result.deploymentModel ?? result.responseModel;
+    if (actualModel) span.setAttribute("gen_ai.response.model", actualModel);
+    if (result.responseModel) span.setAttribute("gitpeek.litellm.model_alias", result.responseModel);
     if (result.responseId) span.setAttribute("gen_ai.response.id", result.responseId);
     if (result.inputTokens !== undefined) span.setAttribute("gen_ai.usage.input_tokens", result.inputTokens);
     if (result.outputTokens !== undefined) span.setAttribute("gen_ai.usage.output_tokens", result.outputTokens);
