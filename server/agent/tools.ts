@@ -27,6 +27,7 @@ const MAX_FILE_BYTES = 1_000_000;
 const MAX_READ_LINES = 300;
 const MAX_LINE_CHARS = 400;
 const MAX_GREP_FILES = 60;
+const ENTRY_POINT = /(^|\/)(main|lib|mod|index|app|server|router|routes?|api|handlers?|urls|service)\.[a-z]+$/i;
 const SOURCE_EXTENSIONS = /\.(rs|ts|tsx|js|jsx|mjs|py|go|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|ex|exs|sql|proto|toml|ya?ml|json|md)$/i;
 
 const safePath = z
@@ -488,8 +489,16 @@ async function grepFiles(ctx: ToolContext, text: string, prefix: string, extensi
     );
     results.push(`${item.entry.path} [${sources[sources.length - 1].ref}]`, ...hitLines);
   }
-  const summary = `Searched ${scanned.length} files for “${text}” (${sources.length} with matches)`;
-  return output(ctx, summary, sources, results.join("\n") || `No matches for “${text}” in ${scanned.length} files under ${prefix || "/"}.`);
+  const unsearched = candidates.length - scanned.length;
+  if (sources.length === 0) {
+    results.push(
+      unsearched > 0
+        ? `No matches for “${text}” in the ${scanned.length} files scanned. ${unsearched} other files under ${prefix || "/"} were NOT searched, so this does not show that the text is absent from the repository. Narrow path_prefix to a likely folder, or read likely entry points, before concluding anything.`
+        : `No matches for “${text}” in all ${scanned.length} candidate files under ${prefix || "/"}.`,
+    );
+  }
+  const summary = `Searched ${scanned.length}${unsearched > 0 ? ` of ${candidates.length}` : ""} files for “${text}” (${sources.length} with matches)`;
+  return output(ctx, summary, sources, results.join("\n"));
 }
 
 async function searchCode(ctx: ToolContext, q: string): Promise<ToolOutput> {
@@ -643,11 +652,12 @@ export function rankGrepCandidates<T extends { path: string; size?: number }>(ca
     const path = entry.path.toLowerCase();
     const named = words.filter((word) => path.includes(word)).length;
     const test = /(^|\/)(tests?|__tests__|fixtures?|testdata)(\/|$)|\.(test|spec)\./.test(path) ? 1 : 0;
-    return [-named, SOURCE_EXTENSIONS.test(path) ? 0 : 1, test, entry.size ?? 0] as const;
+    const entryPoint = ENTRY_POINT.test(path) ? 0 : 1;
+    return [-named, SOURCE_EXTENSIONS.test(path) ? 0 : 1, test, entryPoint, entry.size ?? 0] as const;
   };
   return candidates
     .map((entry) => ({ entry, key: score(entry) }))
-    .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.key[3] - b.key[3])
+    .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.key[3] - b.key[3] || a.key[4] - b.key[4])
     .map(({ entry }) => entry);
 }
 
